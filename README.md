@@ -1,0 +1,21 @@
+# dusk-launcher-gui (PROTOTYPE, 2026-11-27 - not shipped)
+
+`Duskbloods.exe`: a Windows GUI that does what `PLAY-BETA.cmd` + `beta\beta_signin.ps1` + `beta\starter_update.ps1` +
+`beta\log_poll.ps1` + `beta\set_name.ps1` do today, in one ~100 KB .NET Framework 4.8 WinForms exe (every Windows 10 / 11
+has the runtime). The plan and the decision for the owner: `plans\gui_launcher_PLAN.md` in the workspace.
+
+- Build: `build.cmd` (Roslyn csc of VS Build Tools 2022; no .NET SDK, no NuGet) -> `out\Duskbloods.exe`, `out\DuskSelftest.exe`.
+- Offline checks: `out\DuskSelftest.exe` (34 checks: manifest path rules, update / .new swap / removals, check-in files,
+  pass file permissions, env = PLAY-BETA.cmd, local.cmd, test clients, save name port). TLS check against a local test
+  server: `out\DuskSelftest.exe tls <ca.pem> <other-ca.pem> <port>`.
+- Look at it without a server: `out\Duskbloods.exe --mock` (in-process stand-in server, throw-away mock package in %TEMP%;
+  talks to nobody). `--mock --shots <dir>` saves the screens as PNG.
+- The prototype NEVER starts the game: PLAY only lists what would start (pass and addresses masked). `--really-launch`
+  is the switch for a later supervised test.
+
+Files: `src\Transport.cs` (HTTPS with SNI + pinned beta CA, no curl / PowerShell child processes), `Signin.cs`, `Updater.cs`
+(+ launcher self-update), `Launch.cs` (checks, env, start, save name, Authenticode check), `LogPoller.cs`, `Modes.cs`
+(pluggable start modes: Normal / Lobby code; parties plug in here), `MainForm.cs`, `Theme.cs`, `Mock.cs`, `SelfTest.cs`.
+
+The exe holds no server address, key or pass: it reads the addresses the package already carries (beta\relays.txt,
+user\beta\server.txt, the SERVER line of PLAY-BETA.cmd).

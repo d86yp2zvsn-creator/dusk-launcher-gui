@@ -1,0 +1,313 @@
+// Launch.cs - everything PLAY-BETA.cmd does after the sign-in, without a console window:
+// checks (path length, already running, keys, game folder, regulation cache), seed files, the beta certificate swap,
+// the environment for the emulator, the start of the PyInstaller launcher, and the clean-up after the game closed.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace DuskLauncher
+{
+    public sealed class Check { public bool Ok; public string Problem, Fix; public static Check Good() { return new Check { Ok = true }; } }
+
+    public sealed class Launch
+    {
+        readonly Pkg pkg;
+        public Launch(Pkg p) { pkg = p; }
+
+        // ---- checks the start screen shows as a list (each with a fix button) ----
+        public Check PathLength()
+        {
+            int n = pkg.Folder.Length + 1;
+            if (n > 80) return new Check { Problem = "This folder is too deep for the game (" + n + " characters): its save files would fail.", Fix = "Move the whole folder to a short path such as C:\\Games\\Duskbloods." };
+            return Check.Good();
+        }
+        public Check Keys()
+        {
+            if (!File.Exists(pkg.P("user", "keys", "prod.keys")))
+            {
+                Directory.CreateDirectory(pkg.P("user", "keys"));
+                return new Check { Problem = "Your own prod.keys and title.keys are missing.", Fix = "Put them into the keys folder (button below), then press Check again." };
+            }
+            return Check.Good();
+        }
+        public string GameFolder
+        {
+            get
+            {
+                var g = pkg.ReadLine1("user", "beta", "game.txt");
+                if (g != null && ValidGame(g)) return g;
+                foreach (var c in new[] { Path.Combine(Path.GetDirectoryName(pkg.Folder) ?? pkg.Folder, "THE DUSKBLOODS NETWORK TEST VER"), pkg.P("THE DUSKBLOODS NETWORK TEST VER") })
+                    if (ValidGame(c)) return c;
+                return null;
+            }
+            set { Directory.CreateDirectory(pkg.UserBeta); File.WriteAllText(pkg.P("user", "beta", "game.txt"), value + "\r\n"); }
+        }
+        public static bool ValidGame(string g) { try { return !string.IsNullOrEmpty(g) && File.Exists(Path.Combine(g.Trim('"'), "base", "exefs", "main")); } catch { return false; } }
+        // the user may pick the game folder itself, its parent, or base\ - find the folder that holds base\exefs\main
+        public static string NormaliseGame(string picked)
+        {
+            if (ValidGame(picked)) return picked;
+            var up = Path.GetDirectoryName(picked);
+            if (Path.GetFileName(picked).Equals("base", StringComparison.OrdinalIgnoreCase) && ValidGame(up)) return up;
+            try { foreach (var d in Directory.GetDirectories(picked)) if (ValidGame(d)) return d; } catch { }
+            return null;
+        }
+        public Check Game() { return GameFolder != null ? Check.Good() : new Check { Problem = "Your game folder is not set.", Fix = "Choose \"THE DUSKBLOODS NETWORK TEST VER\" (the folder that holds base\\exefs\\main)." }; }
+        public static bool EmulatorRunning() { return Process.GetProcessesByName("eglantine-netpatch").Length > 0; }
+        public Check Package() { return File.Exists(pkg.P(Pkg.LauncherExe)) ? Check.Good() : new Check { Problem = "The game files are not downloaded yet.", Fix = "Sign in: the download starts by itself (about 300 MB)." }; }
+
+        // ---- the steps between the checks and the start (all idempotent; nothing of the player's is overwritten) ----
+        public void PrepareFolders(string game)
+        {
+            var seed = pkg.P("beta", "seed");
+            if (Directory.Exists(seed))
+                foreach (var f in Directory.GetFiles(seed, "*", SearchOption.AllDirectories))
+                {
+                    var dst = pkg.P("user", f.Substring(seed.Length + 1));
+                    if (File.Exists(dst)) continue;                     // only files that do not exist yet (robocopy /xc /xn /xo)
+                    Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                    File.Copy(f, dst);
+                }
+            foreach (var d in new[] { pkg.P("user", "duskbloods_test", "nand"), pkg.P("user", "duskbloods_test", "save"), pkg.P("user", "config"), pkg.P("user", "beta") })
+                Directory.CreateDirectory(d);
+            var bcat = pkg.P("user", "duskbloods_test", "nand", "system", "save", "bcat", "0400D1D02399A000", "Regulation");
+            var reg = Path.Combine(bcat, "regulation_nt_1_0.bin");
+            if (!File.Exists(reg))
+            {
+                var src = Path.Combine(game, "base", "romfs", "regulation_nt.bin");
+                if (!File.Exists(src)) throw new FileNotFoundException("base\\romfs\\regulation_nt.bin is missing - is the game folder complete?");
+                Directory.CreateDirectory(bcat);
+                File.Copy(src, reg, true);
+            }
+        }
+
+        // the beta certificate for this session; the player's own is put back afterwards (RestorePki)
+        public void SwapPki()
+        {
+            var pki = pkg.P("user", "duskbloods_test", "pki");
+            Directory.CreateDirectory(pki);
+            string ca = Path.Combine(pki, "ca.der"), bak = ca + ".local-backup";
+            if (File.Exists(bak)) File.Copy(bak, ca, true);
+            if (File.Exists(ca)) File.Copy(ca, bak, true);
+            File.Copy(pkg.P("beta", "ca.der"), ca, true);
+        }
+        public void RestorePki()
+        {
+            var ca = pkg.P("user", "duskbloods_test", "pki", "ca.der"); var bak = ca + ".local-backup";
+            if (File.Exists(bak)) { File.Copy(bak, ca, true); File.Delete(bak); }
+        }
+
+        // this PC's address towards the server = the one Windows routes to it (a UDP "connect" sends nothing)
+        public static string LocalAddressTowards(string server)
+        {
+            using (var s = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+            {
+                s.Connect(IPAddress.Parse(server), 9);
+                return ((IPEndPoint)s.LocalEndPoint).Address.ToString();
+            }
+        }
+
+        // ---- environment: the same variables, in the same order, as PLAY-BETA.cmd lines 133-202 ----
+        public Dictionary<string, string> BuildEnv(string game, string server, string pass, string name, string lanIp)
+        {
+            var e = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string hostPort = "27030", hostRoom = "lab";
+            var hs = pkg.ReadLine1("beta", "host_share.txt");
+            if (hs != null) { var w = Regex.Split(hs, @"\s+"); hostPort = w[0]; if (w.Length > 1 && w[1] != "") hostRoom = w[1]; }
+            e["DUSK_GAME"] = Path.Combine(game, "base", "exefs", "main");
+            e["DUSK_ZT_IP"] = lanIp;
+            foreach (var k in new[] { "DUSK_INSTANCES", "DUSK_GDB_PATCH", "DUSK_GDB_PATCH_6544", "DUSK_LEAVE_BREAKS", "DUSK_GDB_WATCH", "EDEN_NX2_DUSK_HOST" }) e[k] = null;
+            string relayAddr = server, relayId = null;
+            var rl = pkg.ReadLine1("user", "beta", "relay.txt");
+            if (rl != null) { var w = Regex.Split(rl, @"\s+"); if (w.Length >= 3) { relayAddr = w[0]; hostPort = w[1]; relayId = w[2]; } }
+            e["EDEN_NX2_DUSK_SHARE"] = "net://" + relayAddr + ":" + hostPort + "/" + hostRoom;
+            e["EDEN_NX2_DUSK_TOKEN"] = pass;
+            e["EDEN_NX2_DUSK_SERVER_ID"] = pkg.ReadLine1("beta", "server_id.txt");
+            if (!string.IsNullOrEmpty(relayId)) e["EDEN_NX2_DUSK_SERVER_ID"] = relayId;
+            e["EDEN_NX2_DUSK_SELF_KEY"] = name;
+            e["EDEN_NX2_DUSK_PEER_RELAY"] = "1";
+            e["EDEN_NX2_DUSK_CONSOLE"] = pkg.ReadLine1("user", "beta", "console.txt");
+            e["EDEN_NX2_DUSK_PLAYERS"] = null;
+            e["EDEN_NX2_DUSK_PEER_NOSELF"] = pkg.ReadLine1("beta", "peer_noself.txt") == "1" ? "1" : null;
+            // package diagnostics: the release decides them (beta\launch_env.txt, KEY=VALUE per line, comes with the
+            // channel). Without that file: the T21 values PLAY-BETA.cmd carries today.
+            var diag = LoadEnvFile(pkg.P("beta", "launch_env.txt")) ?? DefaultDiag();
+            foreach (var kv in diag) e[kv.Key] = kv.Value;
+            var logMode = (pkg.ReadLine1("beta", "logging.txt") ?? "light").ToLowerInvariant();
+            e["EDEN_NX2_LOG_SOCKETS"] = e["EDEN_NX2_DUSK_LOG_BYTES"] = e["EDEN_NX2_DUSK_LOG_RX"] = null;
+            if (logMode == "full") { e["EDEN_NX2_LOG_SOCKETS"] = "1"; e["EDEN_NX2_DUSK_LOG_BYTES"] = "4096"; e["EDEN_NX2_DUSK_LOG_RX"] = "1"; }
+            e["EDEN_NX2_DUSK_POS_LOG"] = null;
+            if (logMode == "off") { foreach (var k in new[] { "EDEN_NX2_DUSK_CHR_WATCH", "EDEN_NX2_DUSK_ECHO_LOG", "EDEN_NX2_DUSK_PC_PROBE", "EDEN_NX2_DUSK_FORGE_WATCH" }) e[k] = null; e["EDEN_NX2_DUSK_POS_LOG"] = "0"; }
+            // the player's own settings (user\beta\local.cmd): plain `set "NAME=VALUE"` lines only
+            foreach (var kv in LocalCmd()) e[kv.Key] = kv.Value;
+            return e;
+        }
+
+        static Dictionary<string, string> DefaultDiag()
+        {
+            return new Dictionary<string, string>
+            {
+                { "EDEN_NX2_DUSK_CHR_WATCH", "6d,6e,4dd-4e8,5d4-5f6,5f9-5fc,5ff-605,607-609,60b-617,619,61d,89e-8a1,8a6-8c8,8d5-8f4" },
+                { "EDEN_NX2_DUSK_ECHO_LOG", "1" },
+                { "EDEN_NX2_DUSK_PC_PROBE", "0x172f9dc!200@chr;0x108c0a4!200@chr;0x17e0d20!40;0x10206c0!40@chr;0x101b804!20" },
+                { "EDEN_NX2_DUSK_FORGE_WATCH", "1" },
+            };
+        }
+
+        static Dictionary<string, string> LoadEnvFile(string f)
+        {
+            if (!File.Exists(f)) return null;
+            var d = new Dictionary<string, string>();
+            foreach (var line in File.ReadAllLines(f))
+            {
+                var t = line.Trim(); if (t.Length == 0 || t.StartsWith("#")) continue;
+                int eq = t.IndexOf('='); if (eq <= 0) continue;
+                var k = t.Substring(0, eq).Trim();
+                if (!Regex.IsMatch(k, "^(EDEN_NX2_|DUSK_)[A-Z0-9_]+$")) continue;   // never PATH or anything else
+                var v = t.Substring(eq + 1); d[k] = v.Length == 0 ? null : v;
+            }
+            return d;
+        }
+
+        public Dictionary<string, string> LocalCmd()
+        {
+            var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var f = pkg.P("user", "beta", "local.cmd");
+            if (!File.Exists(f)) return d;
+            foreach (var line in File.ReadAllLines(f))
+            {
+                var m = Regex.Match(line, "^\\s*set\\s+\"?([A-Za-z0-9_]+)=([^\"]*)\"?\\s*$", RegexOptions.IgnoreCase);
+                if (m.Success && !m.Groups[1].Value.Equals("PATH", StringComparison.OrdinalIgnoreCase)) d[m.Groups[1].Value] = m.Groups[2].Value.Length == 0 ? null : m.Groups[2].Value;
+                else if (line.Trim().Length > 0 && !line.TrimStart().StartsWith("rem", StringComparison.OrdinalIgnoreCase) && !line.TrimStart().StartsWith("::"))
+                    Log.Detail("local.cmd: line not understood by the launcher (only set \"NAME=VALUE\" lines are read): " + line.Trim());
+            }
+            return d;
+        }
+
+        // ---- test clients: v<number> channels whose exe is in <package>\<name> (label.txt = menu text) ----
+        public List<Tuple<string, string>> TestClients()
+        {
+            var l = new List<Tuple<string, string>>();
+            var f = pkg.P("user", "beta", "channels.txt");
+            if (!File.Exists(f)) return l;
+            foreach (var cn in File.ReadAllLines(f).Select(x => x.Trim().ToLowerInvariant()).Distinct())
+            {
+                if (!Regex.IsMatch(cn, "^v[0-9]+$") || l.Count >= 8 || !File.Exists(pkg.P(cn, Pkg.EmulatorExe))) continue;
+                l.Add(Tuple.Create(cn, pkg.ReadLine1(cn, "label.txt") ?? (cn + " (test)")));
+            }
+            return l;
+        }
+
+        // phase 1: the hard-link / junction work of client_prepare.ps1 stays in that script (only when a test client is picked)
+        public bool ClientPrepare(string client, string mode)
+        {
+            var ps = pkg.P("beta", "client_prepare.ps1");
+            if (!File.Exists(ps)) return false;
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+                "-NoProfile -ExecutionPolicy Bypass -File \"" + ps + "\" -Folder \"" + pkg.Folder + "\" -Mode " + mode + " -Client " + client)
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+            using (var p = Process.Start(psi)) { Log.Detail(p.StandardOutput.ReadToEnd().Trim()); p.WaitForExit(); return p.ExitCode == 0; }
+        }
+
+        // ---- the start: the PyInstaller launcher with --two-instances --join <server>, environment as above ----
+        public Process Start(Dictionary<string, string> env, string server, string client)
+        {
+            var dir = client == null ? pkg.Folder : pkg.P(client);
+            var psi = new ProcessStartInfo(Path.Combine(dir, Pkg.LauncherExe), "--two-instances --join " + server)
+            { UseShellExecute = false, WorkingDirectory = dir };
+            foreach (var kv in env) { if (kv.Value == null) psi.EnvironmentVariables.Remove(kv.Key); else psi.EnvironmentVariables[kv.Key] = kv.Value; }
+            return Process.Start(psi);
+        }
+    }
+
+    // ---- player name into the save: port of beta\set_name.ps1 (same checks: size, MD5, plain name field, backup) ----
+    public static class SaveName
+    {
+        const int Off = 0x2271c, Len = 34, Size = 1048592;
+        public static void Apply(Pkg pkg)
+        {
+            try
+            {
+                if (File.Exists(pkg.P("user", "beta", "no_set_name.txt"))) return;
+                var name = pkg.ReadLine1("user", "beta", "name.txt");
+                if (name == null || !Regex.IsMatch(name, "^[A-Za-z0-9_-]{1,24}$")) return;
+                if (name.Length > 16) name = name.Substring(0, 16);
+                var nw = new byte[Len]; var nb = Encoding.Unicode.GetBytes(name); Array.Copy(nb, nw, nb.Length);
+                using (var md5 = MD5.Create())
+                    foreach (var s in Directory.GetFiles(pkg.User, "S______0000_userdata0000", SearchOption.AllDirectories))
+                    {
+                        if (new FileInfo(s).Length != Size) continue;
+                        var d = File.ReadAllBytes(s); int body = d.Length - 16;
+                        var sum = md5.ComputeHash(d, 0, body);
+                        bool ok = true; for (int i = 0; i < 16; i++) if (sum[i] != d[body + i]) { ok = false; break; }
+                        if (!ok) { Log.Detail("Player name: save checksum unexpected - save left unchanged."); continue; }
+                        var cur = new StringBuilder(); bool end = false;
+                        for (int i = 0; i < Len; i += 2)
+                        {
+                            int c = d[Off + i] + 256 * d[Off + i + 1];
+                            if (c == 0) { end = true; continue; }
+                            if (end || c < 32 || c > 0x7e) { ok = false; break; }
+                            cur.Append((char)c);
+                        }
+                        if (!ok) { Log.Detail("Player name: save layout unexpected - save left unchanged."); continue; }
+                        if (cur.Length == 0 || cur.ToString() == name) continue;
+                        var bdir = pkg.P("user", "beta", "save_backup"); Directory.CreateDirectory(bdir);
+                        var prof = new DirectoryInfo(Path.GetDirectoryName(s)).Parent.Name; if (prof.Length > 8) prof = prof.Substring(0, 8);
+                        File.Copy(s, Path.Combine(bdir, prof + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Path.GetFileName(s)));
+                        foreach (var old in new DirectoryInfo(bdir).GetFiles().OrderByDescending(f => f.LastWriteTime).Skip(10)) old.Delete();
+                        Array.Copy(nw, 0, d, Off, Len);
+                        sum = md5.ComputeHash(d, 0, body); Array.Copy(sum, 0, d, body, 16);
+                        File.WriteAllBytes(s + ".tmp", d);
+                        File.Copy(s + ".tmp", s, true); File.Delete(s + ".tmp");
+                        Log.Info("Player name in game: " + name + " (was " + cur + ")");
+                    }
+            }
+            catch (Exception e) { Log.Detail("Player name: not changed (" + e.Message + ")"); }
+        }
+    }
+
+    // ---- Authenticode: the self-update only accepts a new exe signed like the running one (when the running one is signed)
+    public static class Signature
+    {
+        [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]
+        static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid action, ref WINTRUST_DATA data);
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct WINTRUST_FILE_INFO { public uint cbStruct; public string pcwszFilePath; public IntPtr hFile; public IntPtr pgKnownSubject; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct WINTRUST_DATA
+        {
+            public uint cbStruct; public IntPtr pPolicyCallbackData, pSIPClientData; public uint dwUIChoice, fdwRevocationChecks, dwUnionChoice;
+            public IntPtr pFile; public uint dwStateAction; public IntPtr hWVTStateData, pwszURLReference; public uint dwProvFlags, dwUIContext; public IntPtr pSignatureSettings;
+        }
+        static readonly Guid GenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+
+        public static bool Valid(string file)
+        {
+            var fi = new WINTRUST_FILE_INFO { cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_FILE_INFO)), pcwszFilePath = file };
+            var p = Marshal.AllocHGlobal(Marshal.SizeOf(fi));
+            try
+            {
+                Marshal.StructureToPtr(fi, p, false);
+                var d = new WINTRUST_DATA { cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_DATA)), dwUIChoice = 2 /* none */, dwUnionChoice = 1 /* file */, pFile = p, dwProvFlags = 0x40 /* cache only url retrieval */ };
+                return WinVerifyTrust(new IntPtr(-1), GenericVerifyV2, ref d) == 0;
+            }
+            finally { Marshal.FreeHGlobal(p); }
+        }
+        static string Signer(string f) { try { return new X509Certificate2(X509Certificate.CreateFromSignedFile(f)).Subject; } catch { return null; } }
+        public static bool SameSignerOrUnsigned(string running, string candidate)
+        {
+            var mine = Signer(running);
+            if (mine == null) return true;                       // unsigned prototype: the SHA-256 from the pinned manifest is the check
+            return Valid(candidate) && Signer(candidate) == mine;
+        }
+    }
+}
