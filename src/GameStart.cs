@@ -111,7 +111,7 @@ namespace DuskLauncher
             {
                 var j = J.TryRead(File.ReadAllText(Path.Combine(nd, "launcher_settings.json")));
                 var folder = J.Str(j, "game");
-                var main = folder == null ? null : Path.Combine(folder, "base", "exefs", "main");
+                var main = folder == null ? null : Launch.GameMain(folder);
                 return main != null && File.Exists(main) ? main : null;
             }
             catch { return null; }

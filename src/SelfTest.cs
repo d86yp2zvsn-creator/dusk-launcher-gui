@@ -11,6 +11,36 @@ namespace DuskLauncher
     static class SelfTest
     {
         static int fails, passes;
+        // a minimal .nup in the container format Nup.cs reads: header "NUP\x01", toc_offset / toc_size at 8 / 16; TOC magic
+        // "TOC\x01", 0 packages, 0 dirs, 2 files, name pool; records 0x50 bytes (name_at, name_len, size, offset, stored, sha256, codec)
+        static byte[] MockNup(byte[] reg, string mainSha)
+        {
+            var main = Encoding.ASCII.GetBytes("not the real game code");
+            var names = Encoding.UTF8.GetBytes("mainregulation_nt.bin");
+            long dataAt = 0x80, regAt = dataAt + main.Length, tocAt = regAt + reg.Length;
+            int count = 2, pool = 0x30 + count * 0x50;
+            var toc = new byte[pool + names.Length];
+            Array.Copy(BitConverter.GetBytes(0x01434F54u), 0, toc, 0, 4);
+            Array.Copy(BitConverter.GetBytes((ulong)count), 0, toc, 16, 8);
+            Array.Copy(BitConverter.GetBytes((ulong)pool), 0, toc, 24, 8);
+            Array.Copy(names, 0, toc, pool, names.Length);
+            Action<int, int, int, long, long, byte[]> rec = (i, nameAt, nameLen, size, off, sha) =>
+            {
+                int r = 0x30 + i * 0x50;
+                Array.Copy(BitConverter.GetBytes((uint)nameAt), 0, toc, r, 4); Array.Copy(BitConverter.GetBytes((uint)nameLen), 0, toc, r + 4, 4);
+                Array.Copy(BitConverter.GetBytes((ulong)size), 0, toc, r + 8, 8); Array.Copy(BitConverter.GetBytes((ulong)off), 0, toc, r + 16, 8);
+                Array.Copy(BitConverter.GetBytes((ulong)size), 0, toc, r + 24, 8); Array.Copy(sha, 0, toc, r + 0x20, 32);
+            };
+            Func<string, byte[]> hex = h => Enumerable.Range(0, 32).Select(k => Convert.ToByte(h.Substring(k * 2, 2), 16)).ToArray();
+            byte[] regSha; using (var h = SHA256.Create()) regSha = h.ComputeHash(reg);
+            rec(0, 0, 4, main.Length, dataAt, hex(mainSha));
+            rec(1, 4, names.Length - 4, reg.Length, regAt, regSha);
+            var head = new byte[0x80];
+            head[0] = (byte)'N'; head[1] = (byte)'U'; head[2] = (byte)'P'; head[3] = 1;
+            Array.Copy(BitConverter.GetBytes((ulong)tocAt), 0, head, 8, 8); Array.Copy(BitConverter.GetBytes((ulong)toc.Length), 0, head, 16, 8);
+            return head.Concat(main).Concat(reg).Concat(toc).ToArray();
+        }
+
         static void T(string what, bool ok) { if (ok) passes++; else fails++; Console.WriteLine((ok ? "PASS " : "FAIL ") + what); }
 
         // DuskSelftest.exe tls <right-ca.pem> <wrong-ca.pem> <port>: a local TLS test server (127.0.0.1) only
@@ -315,6 +345,41 @@ namespace DuskLauncher
             T("test clients from channels.txt", la.TestClients().Count == 1 && la.TestClients()[0].Item1 == "v42");
             T("game folder from game.txt", Launch.ValidGame(la.GameFolder));
             T("NormaliseGame from parent", Launch.NormaliseGame(Path.Combine(dir, "game")) == la.GameFolder);
+
+            // the game as a FILE (.nup / .nsp / .xci): mock .nup = NUP header + TOC with 'main' (claims the Network Test hash)
+            // and a stored regulation_nt.bin (checked by its real sha256)
+            var regBytes = Encoding.ASCII.GetBytes("mock regulation " + Guid.NewGuid());
+            var nupDir = Path.Combine(dir, "nupgame"); Directory.CreateDirectory(nupDir);
+            var nup = Path.Combine(nupDir, "Duskbloods NT.nup");
+            File.WriteAllBytes(nup, MockNup(regBytes, Nup.GameSha));
+            var wrongNup = Path.Combine(nupDir, "other.nup");
+            File.WriteAllBytes(wrongNup, MockNup(regBytes, new string('0', 64)));
+            var nsp = Path.Combine(nupDir, "game.nsp"); File.WriteAllText(nsp, "nsp");
+            T("nup: package file accepted as the game", Launch.ValidGame(nup) && Launch.ValidGame(nsp) && !Launch.ValidGame(Path.Combine(nupDir, "x.zip")));
+            T("nup: Network Test recognised by its main hash, another .nup not", Nup.IsNetworkTest(nup) && !Nup.IsNetworkTest(wrongNup) && !Nup.IsNetworkTest(nsp));
+            T("nup: regulation read back exactly", (Nup.Extract(nup, "regulation_nt.bin") ?? new byte[0]).SequenceEqual(regBytes));
+            T("nup: GameMain = the file itself; folder = base\\exefs\\main", Launch.GameMain(nup) == nup && Launch.GameMain(la.GameFolder) == Path.Combine(la.GameFolder, "base", "exefs", "main"));
+            var envN = la.BuildEnv(nup, "192.0.2.1", "mock-pass-0000", "nightwalker", "192.0.2.10");
+            T("nup: DUSK_GAME = the .nup path", envN["DUSK_GAME"] == nup);
+            T("nup: cmd variables carry GAMEMAIN", la.CmdVars(nup, "s", "p", "n", "l", null, null)["GAMEMAIN"] == nup);
+            var regCache = pkg.P("user", "duskbloods_test", "nand", "system", "save", "bcat", "0400D1D02399A000", "Regulation", "regulation_nt_1_0.bin");
+            var regKeep = File.Exists(regCache) ? File.ReadAllBytes(regCache) : null;
+            if (File.Exists(regCache)) File.Delete(regCache);
+            la.PrepareFolders(nup);
+            T("nup: regulation cache written from the .nup", File.Exists(regCache) && File.ReadAllBytes(regCache).SequenceEqual(regBytes));
+            File.Delete(regCache);
+            string nspErr = null; try { la.PrepareFolders(nsp); } catch (FileNotFoundException e) { nspErr = e.Message; }
+            T("nsp without a cached regulation: clear stop", nspErr != null && nspErr.Contains("encrypted") && !File.Exists(regCache));
+            var cmdOut = Path.Combine(nupDir, "out", "reg.bin");
+            T("--extract-regulation writes the file (exit 0), refuses a non-nup (exit 1)",
+                Nup.ExtractRegulationCommand(new[] { "--extract-regulation", nup, cmdOut }) == 0 && File.ReadAllBytes(cmdOut).SequenceEqual(regBytes)
+                && Nup.ExtractRegulationCommand(new[] { "--extract-regulation", nsp, cmdOut + "2" }) == 1);
+            var savedGame = pkg.ReadLine1("user", "beta", "game.txt");
+            la.GameFolder = nup;
+            T("nup: chosen file kept in game.txt and accepted", la.GameFolder == nup);
+            File.Delete(pkg.P("user", "beta", "game.txt"));
+            if (savedGame != null) la.GameFolder = savedGame;
+            if (regKeep != null) File.WriteAllBytes(regCache, regKeep);
 
             // save name (port of set_name.ps1) on a synthetic save
             var sdir = pkg.P("user", "duskbloods_test", "nand", "user", "save", "0000000000000000", "ABCDEF0123456789", "0400D1D02399A000");

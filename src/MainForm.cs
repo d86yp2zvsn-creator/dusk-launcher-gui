@@ -100,7 +100,7 @@ namespace DuskLauncher
             progress.Anchor = status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             play.Click += (s, e) => OnPlay();
             int x = 28;
-            foreach (var l in new[] { Tuple.Create("Game folder", (Action)PickGame), Tuple.Create("Keys folder", (Action)(() => OpenFolder(pkg.P("user", "keys")))),
+            foreach (var l in new[] { Tuple.Create("Game (folder or file)", (Action)PickGame), Tuple.Create("Keys folder", (Action)(() => OpenFolder(pkg.P("user", "keys")))),
                                       Tuple.Create("Logs", (Action)(() => OpenFolder(pkg.P("user", "log")))), Tuple.Create("Details", (Action)(() => ShowDetails(!detailsPanel.Visible))) })
             {
                 var b = new LinkLabel { Text = l.Item1, AutoSize = true, LinkColor = Theme.GoldDim, ActiveLinkColor = Theme.Gold, LinkBehavior = LinkBehavior.HoverUnderline, Font = Theme.Small, Location = new Point(x, 56) };
@@ -227,7 +227,7 @@ namespace DuskLauncher
             var rows = new List<Tuple<string, Check, Action, string>>
             {
                 Tuple.Create("Game files", launch.Package(), (Action)null, (string)null),
-                Tuple.Create("Your game folder", launch.Game(), (Action)PickGame, "Choose..."),
+                Tuple.Create("Your game", launch.Game(), (Action)PickGame, "Choose..."),
                 Tuple.Create("Your keys", launch.Keys(), (Action)(() => OpenFolder(pkg.P("user", "keys"))), "Open folder"),
                 Tuple.Create("Folder path", launch.PathLength(), (Action)null, (string)null),
             };
@@ -409,6 +409,7 @@ namespace DuskLauncher
             var env = launch.GameEnv(game, server, signin.Pass, pkg.ReadLine1("user", "beta", "name.txt"), lan, client, clientLabel, out joinServer, out envSource);
             // setup only: never a lobby / party preset into the game; the player's Voice & Audio settings last
             env["DUSK_LOBBY"] = null; env["DUSK_PARTY"] = null;
+            env["DUSK_GAME"] = Launch.GameMain(game);
             var voice = VoiceSettings.Load(pkg);
             var clientExe = client == null ? pkg.P(Pkg.EmulatorExe) : pkg.P(client, Pkg.EmulatorExe);
             voice.AddEnv(env, VoiceSettings.ClientReadsVoiceIni(clientExe) == true);
@@ -421,7 +422,7 @@ namespace DuskLauncher
                 // the PROTOTYPE: show what would start; nothing is changed, nothing is started
                 var lines = new List<string> { "WOULD START (--simulate, nothing was started):", "  Duskbloods.exe --start-game --join <front door>" + (client == null ? "" : " --client " + client), "  version: " + clientLabel + ", settings from: " + envSource + ", join " + (joinServer == server ? "front door" : "SERVER from local.cmd") + ", voice: " + (voice.Saved ? voice.Summary() : "game defaults"), "  environment:" };
                 foreach (var kv in env.OrderBy(k => k.Key))
-                    lines.Add("    " + kv.Key + " = " + (kv.Value == null ? "(removed)" : kv.Key == "EDEN_NX2_DUSK_TOKEN" ? "<your pass>" : kv.Key == "EDEN_NX2_DUSK_SHARE" ? System.Text.RegularExpressions.Regex.Replace(kv.Value, "^net://[^:/]*", "net://" + (badShare ? "<EMPTY!>" : "<address>")) : kv.Key == "DUSK_ZT_IP" ? "<this PC>" : kv.Key == "DUSK_GAME" ? @"<your game folder>\base\exefs\main" : kv.Value));
+                    lines.Add("    " + kv.Key + " = " + (kv.Value == null ? "(removed)" : kv.Key == "EDEN_NX2_DUSK_TOKEN" ? "<your pass>" : kv.Key == "EDEN_NX2_DUSK_SHARE" ? System.Text.RegularExpressions.Regex.Replace(kv.Value, "^net://[^:/]*", "net://" + (badShare ? "<EMPTY!>" : "<address>")) : kv.Key == "DUSK_ZT_IP" ? "<this PC>" : kv.Key == "DUSK_GAME" ? (Launch.IsGameFile(game) ? "<your game file>" + Path.GetExtension(game) : @"<your game folder>\base\exefs\main") : kv.Value));
                 foreach (var l in lines) Log.Detail(l);
                 Log.Info("Simulated start only (--simulate): see Details.");
                 Ui(() => ShowDetails(true));
@@ -458,6 +459,27 @@ namespace DuskLauncher
         }
 
         void PickGame()
+        {
+            var m = new ContextMenuStrip();
+            m.Items.Add("The game folder (THE DUSKBLOODS NETWORK TEST VER)...", null, (s, e) => PickGameFolder());
+            m.Items.Add("A game file (.nup / .nsp / .xci)...", null, (s, e) => PickGameFile());
+            m.Show(Cursor.Position);
+        }
+
+        void PickGameFile()
+        {
+            using (var d = new OpenFileDialog { Title = "Choose your Network Test game file", Filter = "Game file (*.nup;*.nsp;*.xci)|*.nup;*.nsp;*.xci", CheckFileExists = true })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                var f = d.FileName;
+                if (!Launch.ValidGame(f)) { MessageBox.Show(this, "That is not a .nup, .nsp or .xci file.", "Duskbloods"); return; }
+                if (Path.GetExtension(f).Equals(".nup", StringComparison.OrdinalIgnoreCase) && !Nup.IsNetworkTest(f))
+                { MessageBox.Show(this, "That .nup is not The Duskbloods Network Test (its game code does not match).", "Duskbloods"); return; }
+                launch.GameFolder = f; SetChecks();
+            }
+        }
+
+        void PickGameFolder()
         {
             using (var d = new FolderBrowserDialog { Description = "Choose \"THE DUSKBLOODS NETWORK TEST VER\" (the folder that holds base\\exefs\\main).", ShowNewFolderButton = false })
             {

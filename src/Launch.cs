@@ -45,13 +45,31 @@ namespace DuskLauncher
             {
                 var g = pkg.ReadLine1("user", "beta", "game.txt");
                 if (g != null && ValidGame(g)) return g;
-                foreach (var c in new[] { Path.Combine(Path.GetDirectoryName(pkg.Folder) ?? pkg.Folder, "THE DUSKBLOODS NETWORK TEST VER"), pkg.P("THE DUSKBLOODS NETWORK TEST VER") })
+                var parent = Path.GetDirectoryName(pkg.Folder) ?? pkg.Folder;
+                foreach (var c in new[] { Path.Combine(parent, "THE DUSKBLOODS NETWORK TEST VER"), pkg.P("THE DUSKBLOODS NETWORK TEST VER") })
                     if (ValidGame(c)) return c;
+                // a Network Test .nup next to the package or next to its folder (as launcher 1.3.x found it)
+                foreach (var dir in new[] { pkg.Folder, parent })
+                    try { foreach (var f in Directory.GetFiles(dir, "*.nup")) if (Nup.IsNetworkTest(f)) return f; } catch { }
                 return null;
             }
             set { Directory.CreateDirectory(pkg.UserBeta); File.WriteAllText(pkg.P("user", "beta", "game.txt"), value + "\r\n"); }
         }
-        public static bool ValidGame(string g) { try { return !string.IsNullOrEmpty(g) && File.Exists(Path.Combine(g.Trim('"'), "base", "exefs", "main")); } catch { return false; } }
+        // the game = the extracted folder (base\exefs\main), or a package file the emulator loads itself (.nup / .nsp / .xci)
+        public static bool ValidGame(string g)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(g)) return false;
+                g = g.Trim('"');
+                if (Nup.IsPackageFile(g)) return true;
+                return File.Exists(Path.Combine(g, "base", "exefs", "main"));
+            }
+            catch { return false; }
+        }
+        public static bool IsGameFile(string g) { return Nup.IsPackageFile(g); }
+        // what the emulator is given with -g (DUSK_GAME)
+        public static string GameMain(string g) { return IsGameFile(g) ? g : Path.Combine(g, "base", "exefs", "main"); }
         // the user may pick the game folder itself, its parent, or base\ - find the folder that holds base\exefs\main
         public static string NormaliseGame(string picked)
         {
@@ -61,7 +79,7 @@ namespace DuskLauncher
             try { foreach (var d in Directory.GetDirectories(picked)) if (ValidGame(d)) return d; } catch { }
             return null;
         }
-        public Check Game() { return GameFolder != null ? Check.Good() : new Check { Problem = "Your game folder is not set.", Fix = "Choose \"THE DUSKBLOODS NETWORK TEST VER\" (the folder that holds base\\exefs\\main)." }; }
+        public Check Game() { return GameFolder != null ? Check.Good() : new Check { Problem = "Your game is not set.", Fix = "Choose \"THE DUSKBLOODS NETWORK TEST VER\" (the folder that holds base\\exefs\\main), or your Network Test .nup / .nsp / .xci file." }; }
         public static bool EmulatorRunning() { return Process.GetProcessesByName("eglantine-netpatch").Length > 0; }
         public Check Package() { return File.Exists(pkg.P(Pkg.EmulatorExe)) ? Check.Good() : new Check { Problem = "The game files are not downloaded yet.", Fix = "Sign in: the download starts by itself (about 300 MB)." }; }
 
@@ -83,10 +101,23 @@ namespace DuskLauncher
             var reg = Path.Combine(bcat, "regulation_nt_1_0.bin");
             if (!File.Exists(reg))
             {
-                var src = Path.Combine(game, "base", "romfs", "regulation_nt.bin");
-                if (!File.Exists(src)) throw new FileNotFoundException("base\\romfs\\regulation_nt.bin is missing - is the game folder complete?");
                 Directory.CreateDirectory(bcat);
-                File.Copy(src, reg, true);
+                if (IsGameFile(game))
+                {
+                    // a .nup stores regulation_nt.bin plainly; .nsp / .xci are encrypted (nothing to read here)
+                    var isNup = Path.GetExtension(game).Equals(".nup", StringComparison.OrdinalIgnoreCase);
+                    var data = isNup ? Nup.Extract(game, "regulation_nt.bin") : null;
+                    if (data == null) throw new FileNotFoundException(isNup
+                        ? "regulation_nt.bin could not be read from " + Path.GetFileName(game) + " - is it the Network Test .nup?"
+                        : "A " + Path.GetExtension(game) + " file holds the game regulation encrypted. Start once with the extracted game folder or a .nup (it is kept afterwards).");
+                    File.WriteAllBytes(reg, data);
+                }
+                else
+                {
+                    var src = Path.Combine(game, "base", "romfs", "regulation_nt.bin");
+                    if (!File.Exists(src)) throw new FileNotFoundException("base\\romfs\\regulation_nt.bin is missing - is the game folder complete?");
+                    File.Copy(src, reg, true);
+                }
             }
         }
 
@@ -124,7 +155,7 @@ namespace DuskLauncher
             {
                 { "SERVER", server }, { "ROOM", "beta" }, { "PKGDIR", pkg.Folder + "\\" }, { "EXE", Pkg.LauncherExe },
                 { "PKI", pkg.P("user", "duskbloods_test", "pki") }, { "DUSKPASS", pass }, { "DUSKNAME", name }, { "REL", pkg.Release },
-                { "CLIENT", client }, { "CLABEL", client == null ? null : clientLabel }, { "GAME", game }, { "LANIP", lanIp },
+                { "CLIENT", client }, { "CLABEL", client == null ? null : clientLabel }, { "GAME", game }, { "GAMEMAIN", game == null ? null : GameMain(game) }, { "LANIP", lanIp },
                 { "BCAT", pkg.P("user", "duskbloods_test", "nand", "system", "save", "bcat", "0400D1D02399A000", "Regulation") },
             };
         }
@@ -153,7 +184,7 @@ namespace DuskLauncher
             string hostPort = "27030", hostRoom = "lab";
             var hs = pkg.ReadLine1("beta", "host_share.txt");
             if (hs != null) { var w = Regex.Split(hs, @"\s+"); hostPort = w[0]; if (w.Length > 1 && w[1] != "") hostRoom = w[1]; }
-            e["DUSK_GAME"] = Path.Combine(game, "base", "exefs", "main");
+            e["DUSK_GAME"] = GameMain(game);
             e["DUSK_ZT_IP"] = lanIp;
             foreach (var k in new[] { "DUSK_INSTANCES", "DUSK_GDB_PATCH", "DUSK_GDB_PATCH_6544", "DUSK_LEAVE_BREAKS", "DUSK_GDB_WATCH", "EDEN_NX2_DUSK_HOST" }) e[k] = null;
             string relayAddr = server, relayId = null;
