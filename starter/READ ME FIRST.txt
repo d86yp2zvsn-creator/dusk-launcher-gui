@@ -13,7 +13,8 @@ base\exefs\main), your OWN prod.keys and title.keys, and your invite code.
    - Your keys: "Open folder" opens game\user\keys - put prod.keys and title.keys there, then the list turns green by itself.
    - Your game folder: "Choose..." - pick "THE DUSKBLOODS NETWORK TEST VER".
 4. Press PLAY. In the game: go online and search for a match.
-   Playing with friends? Type the same party code in "Party with friends" and press Join (before you search).
+   Playing with friends? Lobbies and parties are joined in the game.
+   Voice chat: "Voice & Audio settings..." picks your microphone, headphones and push-to-talk key (with a mic test).
 
 It updates itself every time you start it. More help: game\README.txt
 If the window does not work for you, "game\PLAY-BETA.cmd" still starts the beta the old way.

@@ -14,8 +14,8 @@ has the runtime). The plan and the decision for the owner: `plans\gui_launcher_P
   is the switch for a later supervised test.
 
 Files: `src\Transport.cs` (HTTPS with SNI + pinned beta CA, no curl / PowerShell child processes), `Signin.cs`, `Updater.cs`
-(+ launcher self-update), `Launch.cs` (checks, env, start, save name, Authenticode check), `LogPoller.cs`, `Party.cs`
-(optional party code box, also while the game runs), `MainForm.cs`, `Theme.cs`, `Mock.cs`, `SelfTest.cs`.
+(+ launcher self-update), `Launch.cs` (checks, env, start, save name, Authenticode check), `LogPoller.cs`, `Voice.cs` + `Audio.cs`
+(Voice & Audio page: devices, mic meter + test, volumes, push-to-talk; setup only - no lobby code), `MainForm.cs`, `Theme.cs`, `Mock.cs`, `SelfTest.cs`.
 
 The exe holds no server address, key or pass: it reads the addresses the package already carries (beta\relays.txt,
 user\beta\server.txt, the SERVER line of PLAY-BETA.cmd).

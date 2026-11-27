@@ -187,26 +187,34 @@ namespace DuskLauncher
             T("frontdoor.txt / console.txt / channels.txt / relay.txt written",
               File.Exists(pkg.P("user", "beta", "frontdoor.txt")) && File.ReadAllText(pkg.P("user", "beta", "console.txt")) == "0123456789abcdef0123456789abcdef"
               && File.ReadAllLines(pkg.P("user", "beta", "channels.txt")).Contains("v42") && File.ReadAllText(pkg.P("user", "beta", "relay.txt")).StartsWith("192.0.2.1 27030 str:mock-a"));
-            T("lobby field sent as typed (server normalises)", api.Lobby == "night7");
+            si.Checkin("");
+            T("setup only: the launcher's check-in carries no lobby code", api.Lobby == "");
 
-            // party code: lobby-only request; without it the check-in fallback (only allowed with no game running)
-            int checkins = api.Calls.Count(c => c == "POST /checkin");
-            var lr = si.SetLobby("NIGHT7");
-            T("party: /lobby supported + joined", lr.Supported && lr.State.Error == null && lr.State.Code == "NIGHT7" && api.Lobby == "NIGHT7");
-            T("party: party block read (leader, fill)", lr.State.HasParties && lr.State.YouLead && lr.State.Leader == "nightwalker" && lr.State.Fill == "closed" && lr.State.Members == 3);
-            var sp = new ServerParty(si);
-            var ch = sp.Choose("NIGHT7", "duo", "fill", true);
-            T("party: leader choice sent as party {mode, fill}", ch.Error == null && ch.Mode == "duo" && ch.Fill == "fill" && J.Str(api.LastPartyChoice, "mode") == "duo");
-            T("party: leave", sp.Leave(true).Code == "" && api.Lobby == "");
-            T("party: /lobby sends no check-in (console ticket untouched)", api.Calls.Count(c => c == "POST /checkin") == checkins);
-            api.LobbyEndpoint = false;
-            T("party: a server without /lobby is detected", !si.SetLobby("NIGHT7").Supported);
-            T("party: no /lobby + game running -> refused, no check-in", sp.Join("NIGHT7", true).Error != null && api.Calls.Count(c => c == "POST /checkin") == checkins);
-            File.Delete(pkg.P("user", "beta", "relay.txt"));
-            var ck2 = si.Checkin("NIGHT7", pickRelay: false);
-            T("party: check-in fallback sets the party, no relay re-pick", ck2.Ok && ck2.Lobby == "NIGHT7" && !File.Exists(pkg.P("user", "beta", "relay.txt")));
-            api.LobbyEndpoint = true;
-            si.Checkin("night7");
+            // Voice & Audio: voice.ini -> the voice engine's variables (formats of dusk_voice_engine.cpp)
+            var vs0 = VoiceSettings.Load(pkg);
+            var e0 = new Dictionary<string, string>(); vs0.AddEnv(e0);
+            T("voice: nothing passed before the player saved the page", !vs0.Saved && e0.Count == 0);
+            new VoiceSettings { On = true, In = "Microphone (USB Headset)", Out = "", MicVolume = 250, Volume = 80, Ptt = "f5", Mode = "vad", SysProc = false, Pan = -1, MicTest = true }.Save(pkg);
+            var vs = VoiceSettings.Load(pkg); var ev = new Dictionary<string, string>(); vs.AddEnv(ev);
+            T("voice: saved + read back", vs.Saved && vs.In == "Microphone (USB Headset)" && vs.MicVolume == 250 && vs.Ptt == "F5" && vs.Mode == "vad" && !vs.SysProc && vs.Pan == -1 && vs.MicTest);
+            T("voice: env as the engine reads it", ev["EDEN_NX2_DUSK_VOICE"] == "1" && ev["EDEN_NX2_DUSK_VOICE_IN"] == "Microphone (USB Headset)" && ev["EDEN_NX2_DUSK_VOICE_OUT"] == null
+              && ev["EDEN_NX2_DUSK_VOICE_MIC_VOLUME"] == "250" && ev["EDEN_NX2_DUSK_VOICE_VOLUME"] == "80" && ev["EDEN_NX2_DUSK_VOICE_PTT"] == "F5"
+              && ev["EDEN_NX2_DUSK_VOICE_MODE"] == "vad" && ev["EDEN_NX2_DUSK_VOICE_SYSPROC"] == "0" && ev["EDEN_NX2_DUSK_VOICE_PAN"] == "-1" && ev["EDEN_NX2_DUSK_VOICE_MICTEST"] == "1");
+            File.WriteAllText(pkg.P("user", "beta", "voice.ini"), "voice=0\r\nmic_volume=999\r\nvolume=-5\r\nptt=ESC\r\nmode=xyz\r\npan=7\r\n");
+            var vb = VoiceSettings.Load(pkg); var eb = new Dictionary<string, string>(); vb.AddEnv(eb);
+            T("voice: out-of-range values clamped to the engine's ranges, unknown key -> B", eb["EDEN_NX2_DUSK_VOICE"] == "0" && vb.MicVolume == 400 && vb.Volume == 0 && vb.Ptt == "B" && vb.Mode == "ptt" && vb.Pan == 1);
+            File.Delete(pkg.P("user", "beta", "voice.ini"));
+            var hasVoiceExe = Path.Combine(Path.GetTempPath(), "dusk_voice_probe.bin");
+            File.WriteAllBytes(hasVoiceExe, Enumerable.Repeat((byte)7, (1 << 20) - 5).Concat(Encoding.ASCII.GetBytes("xxEDEN_NX2_DUSK_VOICE_PTT")).ToArray());   // across a 1 MB read boundary
+            T("voice: a client with voice is recognised (name across a read boundary)", VoiceSettings.ClientHasVoice(hasVoiceExe) == true);
+            File.WriteAllBytes(hasVoiceExe, Enumerable.Repeat((byte)7, 3 << 20).ToArray());
+            T("voice: a client without voice is recognised", VoiceSettings.ClientHasVoice(hasVoiceExe) == false);
+            File.Delete(hasVoiceExe);
+            var mics = Audio.Devices(1); var outs = Audio.Devices(0);
+            Console.WriteLine("     audio devices here: " + mics.Count + " microphone(s), " + outs.Count + " output(s); defaults marked: " + (mics.Count(d => d.IsDefault) + outs.Count(d => d.IsDefault)));
+            T("audio: Windows device list works (outputs found)", outs.Count > 0 && outs.All(d => !string.IsNullOrEmpty(d.Name)));
+            T("audio: WinMM buffer ring works (200 ms of silence, no sound)", Audio.SilentOutputCheck() == null);
+            if (outs.Count > 0) T("audio: the WinMM output of a listed device is found by name", Audio.WinMmOut(outs[0].Name) != 0xFFFFFFFF);
 
             // updater (the launcher's own file is handled beside the RUNNING exe: here the package folder)
             SelfUpdate.ExePath = pkg.P(SelfUpdate.ExeName);
@@ -316,7 +324,7 @@ namespace DuskLauncher
               && !(env2.ContainsKey("PATH") && env2["PATH"] == "C:\\evil"));
             var env3 = la.BuildEnv(la.GameFolder, "192.0.2.1", "mock-pass-0000", "nightwalker", "192.0.2.10", null);
             T("local.cmd via cmd.exe: client_env.cmd only for that client", !env3.ContainsKey("EDEN_NX2_DUSK_SMOOTH"));
-            T("DUSK_LOBBY / DUSK_PARTY presets readable from local.cmd", ReadPreset(pkg, "set \"DUSK_LOBBY=night7\"\r\nset \"DUSK_PARTY=duo,fill\"\r\n"));
+            T("DUSK_LOBBY / DUSK_PARTY in local.cmd are still readable (the launcher only reports + ignores them)", ReadPreset(pkg, "set \"DUSK_LOBBY=night7\"\r\nset \"DUSK_PARTY=duo,fill\"\r\n"));
 
             // new starter layout: Duskbloods.exe at the top, the package in game\
             var top = Path.Combine(Path.GetTempPath(), "dusk-launcher-layout-test");

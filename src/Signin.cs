@@ -16,7 +16,6 @@ namespace DuskLauncher
         public string Name, Error, UpdateRequired, Lobby, LobbyError, Notice;
         public double Hours;
         public List<string> Channels = new List<string>();
-        public PartyState Party = new PartyState();
         public Dictionary<string, object> Raw;
     }
 
@@ -108,13 +107,12 @@ namespace DuskLauncher
         public string Pass { get { return File.Exists(pkg.PassFile) ? File.ReadAllText(pkg.PassFile).Trim() : null; } }
 
         // ---- check-in: opens the game port for this connection; carries release + lobby code ----
-        public CheckinResult Checkin(string lobby, bool pickRelay = true, Dictionary<string, object> partyChoice = null)
+        public CheckinResult Checkin(string lobby, bool pickRelay = true)
         {
             var res = new CheckinResult();
             var pass = Pass;
             if (string.IsNullOrEmpty(pass)) { res.Error = "no pass"; return res; }
             var body = new Dictionary<string, object> { { "pass", pass }, { "release", pkg.Release }, { "lobby", lobby ?? "" } };
-            if (partyChoice != null) body["party"] = partyChoice;          // party session's leader choice (mode, fill)
             var r = api.Post("/checkin", body);
             res.Status = r.Status; res.Raw = r.Json;
             if (!r.Ok)
@@ -135,7 +133,6 @@ namespace DuskLauncher
             res.LobbyError = J.Str(r.Json, "lobby_error");
             res.Notice = J.Str(r.Json, "notice");          // proposed server field (plan section 6); absent today
             double h; double.TryParse(J.Str(r.Json, "hours") ?? "0", System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out h); res.Hours = h;
-            res.Party = PartyState.FromReply(r.Json, res.Lobby);
             foreach (var c in J.List(r.Json, "channels")) { var s = Convert.ToString(c); if (Regex.IsMatch(s, "^[A-Za-z0-9_-]{1,32}$")) res.Channels.Add(s); }
             UseCheckin(r.Json, res, pickRelay);
             return res;
@@ -154,26 +151,6 @@ namespace DuskLauncher
             if (res.Channels.Count > 0) File.WriteAllLines(chf, res.Channels.ToArray());
             else if (File.Exists(chf)) File.Delete(chf);
             if (pickRelay) PickRelay(J.List(reply, "relays"));
-        }
-
-        // ---- party code only (proposed server endpoint POST /lobby {pass, lobby} -> {ok, lobby, lobby_error}; plan 6).
-        //      Unlike /checkin it issues NO new console ticket, so it is safe while the game runs: a check-in replaces the
-        //      pass's console ticket (beta_access._new_console) and the running emulator still uses the old one.
-        //      Optional "party" {mode, fill}: the party session's leader choice, same as in the check-in.
-        public sealed class LobbyResult { public bool Supported; public PartyState State; }
-        public LobbyResult SetLobby(string lobby, Dictionary<string, object> partyChoice = null)
-        {
-            var res = new LobbyResult();
-            var body = new Dictionary<string, object> { { "pass", Pass ?? "" }, { "lobby", lobby ?? "" } };
-            if (partyChoice != null) body["party"] = partyChoice;
-            var r = api.Post("/lobby", body);
-            if (r.Status == 404 || r.Status == 405 || r.Status == 501) return res;          // this server has no /lobby yet
-            res.Supported = true;
-            if (r.Status == 0) { res.State = new PartyState { Error = "The beta server did not answer. Try again." }; return res; }
-            if (!r.Ok) { res.State = new PartyState { Error = J.Str(r.Json, "error") ?? ("answer " + r.Status) }; return res; }
-            res.State = PartyState.FromReply(r.Json, J.Str(r.Json, "lobby") ?? "");
-            res.State.Error = J.Str(r.Json, "lobby_error");
-            return res;
         }
 
         // fastest relay by median of 5 pings, unless < 10 ms better than the first entry (the match server itself)
