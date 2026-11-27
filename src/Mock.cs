@@ -15,6 +15,7 @@ namespace DuskLauncher
         public List<string> Removed = new List<string>();
         public List<string> Calls = new List<string>();
         public string Lobby;
+        public bool LobbyEndpoint = true;   // false = a server without the proposed POST /lobby
         public MockApi(Pkg p) { pkg = p; }
 
         static string Sha(byte[] b) { using (var h = System.Security.Cryptography.SHA256.Create()) return BitConverter.ToString(h.ComputeHash(b)).Replace("-", "").ToLowerInvariant(); }
@@ -41,6 +42,10 @@ namespace DuskLauncher
                         { "notice", "Server update 21:00 UTC: trespassers return after a phase change - try it now." } };
                     rep["lobby"] = Signin.ValidLobby(Lobby) ? Lobby : null;
                     return R(200, rep);
+                case "/lobby":
+                    if (!LobbyEndpoint) return R(404, null);
+                    Lobby = Convert.ToString(body["lobby"]);
+                    return R(200, new Dictionary<string, object> { { "ok", true }, { "lobby", Signin.ValidLobby(Lobby) ? Lobby : "" } });
                 case "/update/manifest":
                     var files = new Dictionary<string, object>();
                     foreach (var kv in ChannelFiles) files[kv.Key] = new Dictionary<string, object> { { "sha256", Sha(kv.Value) }, { "size", kv.Value.Length } };

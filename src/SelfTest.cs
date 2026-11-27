@@ -71,6 +71,19 @@ namespace DuskLauncher
               && File.ReadAllLines(pkg.P("user", "beta", "channels.txt")).Contains("v42") && File.ReadAllText(pkg.P("user", "beta", "relay.txt")).StartsWith("192.0.2.1 27030 str:mock-a"));
             T("lobby field sent as typed (server normalises)", api.Lobby == "night7");
 
+            // party code: lobby-only request; without it the check-in fallback (only allowed with no game running)
+            int checkins = api.Calls.Count(c => c == "POST /checkin");
+            var lr = si.SetLobby("NIGHT7");
+            T("party: /lobby supported + joined", lr.Supported && lr.Ok && lr.Lobby == "NIGHT7" && api.Lobby == "NIGHT7");
+            T("party: /lobby sends no check-in (console ticket untouched)", api.Calls.Count(c => c == "POST /checkin") == checkins);
+            api.LobbyEndpoint = false;
+            T("party: a server without /lobby is detected", !si.SetLobby("NIGHT7").Supported);
+            File.Delete(pkg.P("user", "beta", "relay.txt"));
+            var ck2 = si.Checkin("NIGHT7", pickRelay: false);
+            T("party: check-in fallback sets the party, no relay re-pick", ck2.Ok && ck2.Lobby == "NIGHT7" && !File.Exists(pkg.P("user", "beta", "relay.txt")));
+            api.LobbyEndpoint = true;
+            si.Checkin("night7");
+
             // updater
             var up = new Updater(pkg, api);
             api.ChannelFiles["beta/new.txt"] = Encoding.UTF8.GetBytes("new file");

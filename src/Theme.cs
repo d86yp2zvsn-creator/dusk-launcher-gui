@@ -94,35 +94,6 @@ namespace DuskLauncher
         }
     }
 
-    // one selectable "How do you want to play?" entry
-    public sealed class ModeCard : Control
-    {
-        public bool Selected; public string Blurb; bool hot;
-        public ModeCard()
-        {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-            Cursor = Cursors.Hand; Height = 58; BackColor = Theme.Bg;
-        }
-        protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new Rectangle(0, 0, Width - 1, Height - 5);
-            using (var path = Theme.Round(r, 5))
-            {
-                using (var b = new SolidBrush(Selected ? Color.FromArgb(46, 22, 26) : hot ? Theme.PanelHi : Theme.Panel)) g.FillPath(b, path);
-                using (var p = new Pen(Selected ? Theme.Gold : Theme.Line, Selected ? 1.6f : 1f)) g.DrawPath(p, path);
-            }
-            // radio mark
-            var c = new Rectangle(16, r.Height / 2 - 8, 16, 16);
-            using (var p = new Pen(Selected ? Theme.Gold : Theme.Muted, 1.5f)) g.DrawEllipse(p, c);
-            if (Selected) using (var b = new SolidBrush(Theme.BloodHi)) g.FillEllipse(b, Rectangle.Inflate(c, -4, -4));
-            TextRenderer.DrawText(g, Text, Theme.BodyBold, new Point(44, 8), Selected ? Theme.Gold : Theme.Text);
-            TextRenderer.DrawText(g, Blurb, Theme.Small, new Point(45, 30), Theme.Muted);
-        }
-    }
-
     public sealed class DuskProgress : Control
     {
         double v = -1; public double Value { get { return v; } set { v = value; Invalidate(); } }

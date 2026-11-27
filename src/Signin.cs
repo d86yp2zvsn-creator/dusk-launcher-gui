@@ -107,7 +107,7 @@ namespace DuskLauncher
         public string Pass { get { return File.Exists(pkg.PassFile) ? File.ReadAllText(pkg.PassFile).Trim() : null; } }
 
         // ---- check-in: opens the game port for this connection; carries release + lobby code ----
-        public CheckinResult Checkin(string lobby)
+        public CheckinResult Checkin(string lobby, bool pickRelay = true)
         {
             var res = new CheckinResult();
             var pass = Pass;
@@ -133,11 +133,11 @@ namespace DuskLauncher
             res.Notice = J.Str(r.Json, "notice");          // proposed server field (plan section 6); absent today
             double h; double.TryParse(J.Str(r.Json, "hours") ?? "0", System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out h); res.Hours = h;
             foreach (var c in J.List(r.Json, "channels")) { var s = Convert.ToString(c); if (Regex.IsMatch(s, "^[A-Za-z0-9_-]{1,32}$")) res.Channels.Add(s); }
-            UseCheckin(r.Json, res);
+            UseCheckin(r.Json, res, pickRelay);
             return res;
         }
 
-        void UseCheckin(Dictionary<string, object> reply, CheckinResult res)
+        void UseCheckin(Dictionary<string, object> reply, CheckinResult res, bool pickRelay)
         {
             Directory.CreateDirectory(pkg.UserBeta);
             File.WriteAllText(pkg.NameFile, res.Name ?? "");
@@ -149,7 +149,23 @@ namespace DuskLauncher
             var chf = pkg.P("user", "beta", "channels.txt");
             if (res.Channels.Count > 0) File.WriteAllLines(chf, res.Channels.ToArray());
             else if (File.Exists(chf)) File.Delete(chf);
-            PickRelay(J.List(reply, "relays"));
+            if (pickRelay) PickRelay(J.List(reply, "relays"));
+        }
+
+        // ---- party code only (proposed server endpoint POST /lobby {pass, lobby} -> {ok, lobby, lobby_error}; plan 6).
+        //      Unlike /checkin it issues NO new console ticket, so it is safe while the game runs: a check-in replaces the
+        //      pass's console ticket (beta_access._new_console) and the running emulator still uses the old one.
+        public sealed class LobbyResult { public bool Supported, Ok; public string Lobby, Error; }
+        public LobbyResult SetLobby(string lobby)
+        {
+            var res = new LobbyResult();
+            var r = api.Post("/lobby", new Dictionary<string, object> { { "pass", Pass ?? "" }, { "lobby", lobby ?? "" } });
+            if (r.Status == 404 || r.Status == 405 || r.Status == 501) return res;          // this server has no /lobby yet
+            res.Supported = true;
+            if (r.Status == 0) { res.Error = "The beta server did not answer. Try again."; return res; }
+            if (!r.Ok) { res.Error = J.Str(r.Json, "error") ?? ("answer " + r.Status); return res; }
+            res.Ok = true; res.Lobby = J.Str(r.Json, "lobby") ?? ""; res.Error = J.Str(r.Json, "lobby_error");
+            return res;
         }
 
         // fastest relay by median of 5 pings, unless < 10 ms better than the first entry (the match server itself)
