@@ -1,10 +1,11 @@
-﻿// Program.cs - Duskbloods.exe: the GUI launcher (PROTOTYPE, 2026-11-27; not shipped).
+// Program.cs - Duskbloods.exe: the GUI launcher (PROTOTYPE, 2026-11-27; not shipped).
 //   Duskbloods.exe                       the package folder = the exe's folder
 //   --folder <dir>                       another package folder
 //   --mock                               in-process stand-in server + a throw-away mock package (talks to nobody)
 //   --shots <dir>                        with --mock: save screenshots of the window's scenes and quit
 //   --selftest                           offline checks of the updater / sign-in file handling, prints PASS / FAIL
-//   --really-launch                      start the game for real (the prototype only SIMULATES the start without it)
+//   --simulate                           PLAY only shows what it would start (our tests); the real start is the default
+//                                        since 0.2.0 (--really-launch is still accepted and changes nothing)
 using System;
 using System.IO;
 using System.Linq;
@@ -17,15 +18,15 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Signs in to the Duskbloods online beta, keeps the package up to date and starts the game.")]
 [assembly: AssemblyCompany("Duskbloods online beta")]
 [assembly: AssemblyCopyright("Duskbloods online beta")]
-[assembly: AssemblyVersion("0.1.3.0")]
-[assembly: AssemblyFileVersion("0.1.3.0")]
-[assembly: AssemblyInformationalVersion("0.1.3-prototype")]
+[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyInformationalVersion("0.2.0")]
 
 namespace DuskLauncher
 {
     static class Program
     {
-        public const string Version = "0.1.3-prototype";
+        public const string Version = "0.2.0";
 
         // the starter keeps the package in game\ beside the top-level start files (Duskbloods.exe, READ ME FIRST.txt);
         // the old layout has the exe beside PLAY-BETA.cmd. A folder whose beta\ has the CA is the package.
@@ -52,11 +53,13 @@ namespace DuskLauncher
                     case "--mock": o.Mock = true; break;
                     case "--shots": o.ShotsDir = args[++i]; break;
                     case "--shot": shotFile = args[++i]; break;   // start-up as usual, one picture of the window, quit
-                    case "--really-launch": o.DryRun = false; break;
+                    case "--simulate": o.DryRun = true; break;
+                    case "--really-launch": break;   // old switch (0.1.x): the real start is the default now
                     case "--after-update": o.AfterUpdate = true; break;
                     case "--selftest": return SelfTest.Run();
                 }
             }
+            if (o.Mock || o.ShotsDir != null || shotFile != null) o.DryRun = true;
             try { SelfUpdate.CleanupOld(); } catch { }
             if (o.Folder == null) o.Folder = o.Mock ? MockApi.MakeMockPackage(signedIn: true) : AppDomain.CurrentDomain.BaseDirectory;
             if (!o.Mock) o.Folder = PackageFolder(o.Folder);

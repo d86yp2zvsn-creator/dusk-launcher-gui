@@ -10,8 +10,8 @@ has the runtime). The plan and the decision for the owner: `plans\gui_launcher_P
   server: `out\DuskSelftest.exe tls <ca.pem> <other-ca.pem> <port>`.
 - Look at it without a server: `out\Duskbloods.exe --mock` (in-process stand-in server, throw-away mock package in %TEMP%;
   talks to nobody). `--mock --shots <dir>` saves the screens as PNG.
-- The prototype NEVER starts the game: PLAY only lists what would start (pass and addresses masked). `--really-launch`
-  is the switch for a later supervised test.
+- Since 0.2.0 PLAY starts the game for real. `--simulate` (and always `--mock` / screenshots) only lists what would start (pass and addresses masked); `--really-launch`
+  is still accepted (no effect).
 
 Files: `src\Transport.cs` (HTTPS with SNI + pinned beta CA, no curl / PowerShell child processes), `Signin.cs`, `Updater.cs`
 (+ launcher self-update), `Launch.cs` (checks, env, start, save name, Authenticode check), `LogPoller.cs`, `Voice.cs` + `Audio.cs`
