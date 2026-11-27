@@ -116,8 +116,38 @@ namespace DuskLauncher
             }
         }
 
+        // ---- the variables PLAY-BETA.cmd itself holds when its env block and user\beta\local.cmd run (local.cmd may
+        //      use them, e.g. the owner's `set "EDEN_NX2_DUSK_SHARE=net://%SERVER%:27030/lab"`) ----
+        public Dictionary<string, string> CmdVars(string game, string server, string pass, string name, string lanIp, string client, string clientLabel)
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "SERVER", server }, { "ROOM", "beta" }, { "PKGDIR", pkg.Folder + "\\" }, { "EXE", Pkg.LauncherExe },
+                { "PKI", pkg.P("user", "duskbloods_test", "pki") }, { "DUSKPASS", pass }, { "DUSKNAME", name }, { "REL", pkg.Release },
+                { "CLIENT", client }, { "CLABEL", client == null ? null : clientLabel }, { "GAME", game }, { "LANIP", lanIp },
+                { "BCAT", pkg.P("user", "duskbloods_test", "nand", "system", "save", "bcat", "0400D1D02399A000", "Regulation") },
+            };
+        }
+
+        // the game's environment: from the package's own PLAY-BETA.cmd (EnvParity: exactly what this release's cmd sets);
+        // the built-in copy below only when that cmd has no recognisable env block. joinServer = SERVER after local.cmd.
+        public Dictionary<string, string> GameEnv(string game, string server, string pass, string name, string lanIp, string client, string clientLabel, out string joinServer, out string source)
+        {
+            var vars = CmdVars(game, server, pass, name, lanIp, client, clientLabel);
+            var r = EnvParity.Run(pkg, vars);
+            if (r != null && r.Env.Count > 0)
+            {
+                joinServer = string.IsNullOrEmpty(r.Server) ? server : r.Server;
+                source = "PLAY-BETA.cmd of this package" + (r.Dropped > 0 ? " (" + r.Dropped + " line(s) skipped)" : "");
+                return r.Env;
+            }
+            source = "built-in copy (PLAY-BETA.cmd env block not found)";
+            joinServer = server;
+            return BuildEnv(game, server, pass, name, lanIp, client, vars);
+        }
+
         // ---- environment: the same variables, in the same order, as PLAY-BETA.cmd lines 133-202 ----
-        public Dictionary<string, string> BuildEnv(string game, string server, string pass, string name, string lanIp, string client = null)
+        public Dictionary<string, string> BuildEnv(string game, string server, string pass, string name, string lanIp, string client = null, Dictionary<string, string> cmdVars = null)
         {
             var e = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             string hostPort = "27030", hostRoom = "lab";
@@ -151,7 +181,7 @@ namespace DuskLauncher
             // local.cmd with only set / rem lines: read directly; anything else (call, if ...): run it through cmd.exe
             // the way PLAY-BETA.cmd does (CLIENT = the chosen test client) and take what it changed
             if (LocalCmdIsPlain()) foreach (var kv in LocalCmd()) e[kv.Key] = kv.Value;
-            else RunLocalCmd(e, client);
+            else RunLocalCmd(e, cmdVars ?? CmdVars(game, server, pass, name, lanIp, client, null));
             return e;
         }
 
@@ -198,14 +228,14 @@ namespace DuskLauncher
             { "PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "WINDIR", "CLIENT", "PROMPT", "TEMP", "TMP" };
 
         // runs user\beta\local.cmd in cmd.exe with the environment built so far and applies the variables it changed
-        public void RunLocalCmd(Dictionary<string, string> e, string client)
+        public void RunLocalCmd(Dictionary<string, string> e, Dictionary<string, string> cmdVars)
         {
             var f = pkg.P("user", "beta", "local.cmd");
             if (!File.Exists(f)) return;
             var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /s /c \"call \"" + f + "\" >nul 2>&1 & set\"")
             { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, WorkingDirectory = pkg.Folder, StandardOutputEncoding = Encoding.Default };
             foreach (var kv in e) { if (kv.Value == null) psi.EnvironmentVariables.Remove(kv.Key); else psi.EnvironmentVariables[kv.Key] = kv.Value; }
-            if (client != null) psi.EnvironmentVariables["CLIENT"] = client; else psi.EnvironmentVariables.Remove("CLIENT");
+            foreach (var kv in cmdVars) { if (kv.Value == null) psi.EnvironmentVariables.Remove(kv.Key); else psi.EnvironmentVariables[kv.Key] = kv.Value; }
             var before = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (System.Collections.DictionaryEntry kv in psi.EnvironmentVariables) before[(string)kv.Key] = (string)kv.Value;
             var after = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -223,11 +253,11 @@ namespace DuskLauncher
             int n = 0;
             foreach (var kv in after)
             {
-                if (NeverFromLocal.Contains(kv.Key)) continue;
+                if (NeverFromLocal.Contains(kv.Key) || cmdVars.ContainsKey(kv.Key)) continue;
                 string old; if (before.TryGetValue(kv.Key, out old) && old == kv.Value) continue;
                 e[kv.Key] = kv.Value; n++;
             }
-            foreach (var k in before.Keys) if (!after.ContainsKey(k) && !NeverFromLocal.Contains(k)) { e[k] = null; n++; }
+            foreach (var k in before.Keys) if (!after.ContainsKey(k) && !NeverFromLocal.Contains(k) && !cmdVars.ContainsKey(k)) { e[k] = null; n++; }
             Log.Detail("local.cmd (run through cmd.exe): " + n + " setting(s) applied.");
         }
 
@@ -241,7 +271,7 @@ namespace DuskLauncher
                 var m = Regex.Match(line, "^\\s*set\\s+\"?([A-Za-z0-9_]+)=([^\"]*)\"?\\s*$", RegexOptions.IgnoreCase);
                 if (m.Success && !m.Groups[1].Value.Equals("PATH", StringComparison.OrdinalIgnoreCase)) d[m.Groups[1].Value] = m.Groups[2].Value.Length == 0 ? null : m.Groups[2].Value;
                 else if (line.Trim().Length > 0 && !line.TrimStart().StartsWith("rem", StringComparison.OrdinalIgnoreCase) && !line.TrimStart().StartsWith("::"))
-                    Log.Detail("local.cmd: line not understood by the launcher (only set \"NAME=VALUE\" lines are read): " + line.Trim());
+                    { }   // other lines (call, if ...) are run through cmd.exe at the start (GameEnv), not read here
             }
             return d;
         }

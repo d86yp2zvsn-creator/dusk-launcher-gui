@@ -91,8 +91,60 @@ namespace DuskLauncher
             Console.WriteLine("     checks: package " + la.Package().Ok + ", game folder " + la.Game().Ok + ", keys " + la.Keys().Ok + ", path " + la.PathLength().Ok + ", test clients " + la.TestClients().Count + ", local.cmd plain " + la.LocalCmdIsPlain());
         }
 
+        // DuskSelftest.exe parity <PLAY-BETA.cmd>: the game environment the launcher builds == what that cmd sets, on a
+        // mock package (documentation addresses, fake pass). Covers the owner's bug of 2026-11-27 (net://:27030/lab).
+        static void Parity(string playBeta)
+        {
+            var dir = MockApi.MakeMockPackage(signedIn: true);
+            var pkg = new Pkg(dir);
+            File.Copy(playBeta, pkg.P("PLAY-BETA.cmd"), true);
+            File.WriteAllText(pkg.P("user", "beta", "relay.txt"), "192.0.2.1 27030 str:mock-a");
+            File.WriteAllText(pkg.P("user", "beta", "console.txt"), "0123456789abcdef0123456789abcdef");
+            File.WriteAllText(pkg.P("v42", "client_env.cmd"), "set \"EDEN_NX2_DUSK_VOICE=1\"\r\necho v42 test client\r\n");
+            var la = new Launch(pkg);
+            string game = la.GameFolder, srv = "192.0.2.9", join, src;
+            Func<string, Dictionary<string, string>> builtIn = client =>
+                la.BuildEnv(game, srv, "mock-pass-0000", "nightwalker", "192.0.2.10", client, la.CmdVars(game, srv, "mock-pass-0000", "nightwalker", "192.0.2.10", client, client));
+            Func<Dictionary<string, string>, string> share = e => { string v; return e.TryGetValue("EDEN_NX2_DUSK_SHARE", out v) ? v : null; };
+
+            // 1. no local.cmd: the package's cmd and the built-in copy agree on every DUSK_* / EDEN_* variable
+            var pe = la.GameEnv(game, srv, "mock-pass-0000", "nightwalker", "192.0.2.10", null, null, out join, out src);
+            T("parity: env taken from the package's PLAY-BETA.cmd (" + src + ")", src.StartsWith("PLAY-BETA.cmd"));
+            T("parity: share = the picked relay, host not empty (" + share(pe) + ")", share(pe) == "net://192.0.2.1:27030/lab");
+            var be = builtIn(null);
+            var keys = new HashSet<string>(pe.Keys.Concat(be.Keys).Where(EnvParity.IsGameVar), StringComparer.OrdinalIgnoreCase);
+            var diff = new List<string>();
+            foreach (var k in keys.OrderBy(k => k))
+            {
+                string a, b; pe.TryGetValue(k, out a); be.TryGetValue(k, out b);
+                if (a != b) diff.Add(k + ": cmd=" + (a ?? "(unset)") + " | built-in=" + (b ?? "(unset)"));
+            }
+            foreach (var d in diff) Console.WriteLine("     differs " + d);
+            T("parity: built-in fallback == PLAY-BETA.cmd (" + diff.Count + " difference(s))", diff.Count == 0);
+            T("parity: token + self key + console ticket", pe["EDEN_NX2_DUSK_TOKEN"] == "mock-pass-0000" && pe["EDEN_NX2_DUSK_SELF_KEY"] == "nightwalker" && pe["EDEN_NX2_DUSK_CONSOLE"] == "0123456789abcdef0123456789abcdef");
+            T("parity: join = front door", join == srv);
+
+            // 2. the owner's local.cmd: %SERVER% in the share line + client_env.cmd of the picked client
+            File.WriteAllText(pkg.P("user", "beta", "local.cmd"), "@rem mine\r\nset \"EDEN_NX2_DUSK_SHARE=net://%SERVER%:27030/lab\"\r\n" +
+                "if defined CLIENT if exist \"%~dp0..\\..\\%CLIENT%\\client_env.cmd\" call \"%~dp0..\\..\\%CLIENT%\\client_env.cmd\"\r\n");
+            var oe = la.GameEnv(game, srv, "mock-pass-0000", "nightwalker", "192.0.2.10", "v42", "v42 test", out join, out src);
+            T("owner local.cmd: share uses SERVER = the front door (" + share(oe) + ")", share(oe) == "net://192.0.2.9:27030/lab");
+            string voice; T("owner local.cmd: client_env.cmd of the picked client applied", oe.TryGetValue("EDEN_NX2_DUSK_VOICE", out voice) && voice == "1");
+            var oe2 = la.GameEnv(game, srv, "mock-pass-0000", "nightwalker", "192.0.2.10", null, null, out join, out src);
+            T("owner local.cmd: normal client gets no test-client settings", !oe2.ContainsKey("EDEN_NX2_DUSK_VOICE") || oe2["EDEN_NX2_DUSK_VOICE"] == null);
+            var ob = builtIn("v42");
+            T("owner local.cmd, built-in fallback: same share + client setting (" + share(ob) + ")", share(ob) == "net://192.0.2.9:27030/lab" && ob.ContainsKey("EDEN_NX2_DUSK_VOICE") && ob["EDEN_NX2_DUSK_VOICE"] == "1");
+            T("no pass in the temp folder", !Directory.GetFiles(Path.GetTempPath(), "dusk_env_*.cmd").Any());
+        }
+
         public static int Run(string[] args = null)
         {
+            if (args != null && args.Length == 2 && args[0] == "parity")
+            {
+                try { Parity(args[1]); } catch (Exception e) { fails++; Console.WriteLine("FAIL " + e); }
+                Console.WriteLine(passes + " passed, " + fails + " failed");
+                return fails == 0 ? 0 : 1;
+            }
             if (args != null && args.Length == 2 && args[0] == "verify")
             {
                 try { Verify(args[1]); } catch (Exception e) { fails++; Console.WriteLine("FAIL " + e.GetType().Name); }
@@ -156,7 +208,8 @@ namespace DuskLauncher
             api.LobbyEndpoint = true;
             si.Checkin("night7");
 
-            // updater
+            // updater (the launcher's own file is handled beside the RUNNING exe: here the package folder)
+            SelfUpdate.ExePath = pkg.P(SelfUpdate.ExeName);
             var up = new Updater(pkg, api);
             api.ChannelFiles["beta/new.txt"] = Encoding.UTF8.GetBytes("new file");
             api.ChannelFiles["PLAY-BETA.cmd"] = Encoding.UTF8.GetBytes("@echo off\r\nrem new\r\n");
@@ -264,6 +317,28 @@ namespace DuskLauncher
             var env3 = la.BuildEnv(la.GameFolder, "192.0.2.1", "mock-pass-0000", "nightwalker", "192.0.2.10", null);
             T("local.cmd via cmd.exe: client_env.cmd only for that client", !env3.ContainsKey("EDEN_NX2_DUSK_SMOOTH"));
             T("DUSK_LOBBY / DUSK_PARTY presets readable from local.cmd", ReadPreset(pkg, "set \"DUSK_LOBBY=night7\"\r\nset \"DUSK_PARTY=duo,fill\"\r\n"));
+
+            // new starter layout: Duskbloods.exe at the top, the package in game\
+            var top = Path.Combine(Path.GetTempPath(), "dusk-launcher-layout-test");
+            if (Directory.Exists(top)) Directory.Delete(top, true);
+            Directory.CreateDirectory(Path.Combine(top, "game", "beta"));
+            File.Copy(pkg.P("beta", "relays.txt"), Path.Combine(top, "game", "beta", "relays.txt"));
+            File.WriteAllText(Path.Combine(top, "game", "beta", "beta_ca.pem"), "x");
+            File.WriteAllText(Path.Combine(top, "game", "beta", "channel.txt"), "testers");
+            File.WriteAllText(Path.Combine(top, "Duskbloods.exe"), "running launcher (old)");
+            T("layout: top level finds game\\", Program.PackageFolder(top) == Path.Combine(top, "game"));
+            T("layout: old layout (beside PLAY-BETA.cmd) stays", Program.PackageFolder(dir) == dir);
+            var tp = new Pkg(Program.PackageFolder(top));
+            Directory.CreateDirectory(tp.UserBeta); File.WriteAllText(tp.PassFile, "mock-pass-0000");
+            var tapi = new MockApi(tp); new Signin(tp, tapi).SelectFrontDoor();
+            tapi.ChannelFiles[SelfUpdate.ExeName] = Encoding.UTF8.GetBytes("new launcher");
+            SelfUpdate.ExePath = Path.Combine(top, "Duskbloods.exe");
+            new Updater(tp, tapi).UpdateChannel("mock-pass-0000");
+            T("layout: launcher update lands beside the running top-level exe, not in game\\",
+              File.ReadAllText(Path.Combine(top, "Duskbloods.exe.new")) == "new launcher" && !File.Exists(tp.P("Duskbloods.exe")) && !File.Exists(tp.P("Duskbloods.exe.new")));
+            T("layout: game folder auto-found next to the top folder", Path.GetDirectoryName(tp.Folder) == top);
+            SelfUpdate.ExePath = pkg.P(SelfUpdate.ExeName);
+            T("art: background embedded", Art.Source != null && Art.Compose(new System.Drawing.Size(900, 600), 104) != null);
 
             T("scrub replaces user + PC names", !LogPoller.Scrub("C:\\Users\\" + Environment.UserName + "\\x " + Environment.MachineName).Contains(Environment.MachineName));
         }

@@ -1,0 +1,19 @@
+Duskbloods online beta
+======================
+Start the game with:  Duskbloods.exe   (double-click it; the "game" folder holds everything else)
+
+You need: Windows 10 / 11, your OWN copy of "THE DUSKBLOODS NETWORK TEST VER" (the folder that holds
+base\exefs\main), your OWN prod.keys and title.keys, and your invite code.
+
+1. Unpack this folder to a SHORT path such as C:\Games (not Downloads or a cloud-drive folder).
+2. Double-click Duskbloods.exe. Type your invite code (it works once; a name is asked only if the code has none).
+   It then downloads the rest of the beta (about 300 MB) into the "game" folder.
+   The first time, Windows may show "Windows protected your PC": click More info, then Run anyway.
+3. The "Ready to play" list says what is still missing, with a button for each:
+   - Your keys: "Open folder" opens game\user\keys - put prod.keys and title.keys there, then the list turns green by itself.
+   - Your game folder: "Choose..." - pick "THE DUSKBLOODS NETWORK TEST VER".
+4. Press PLAY. In the game: go online and search for a match.
+   Playing with friends? Type the same party code in "Party with friends" and press Join (before you search).
+
+It updates itself every time you start it. More help: game\README.txt
+If the window does not work for you, "game\PLAY-BETA.cmd" still starts the beta the old way.

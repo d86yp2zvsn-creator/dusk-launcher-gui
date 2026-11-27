@@ -18,6 +18,10 @@ namespace DuskLauncher
         public Updater(Pkg p, IBetaApi a) { pkg = p; api = a; }
 
         // files that are running while this runs: written as <file>.new and swapped in later
+        // the launcher itself is compared with / updated beside the RUNNING exe, wherever it sits (package folder, or
+        // the top level above game\ in the new starter layout)
+        static bool IsLauncher(string rel) { return rel.Equals(SelfUpdate.ExeName, StringComparison.OrdinalIgnoreCase); }
+
         static bool RunningFile(string rel)
         {
             return rel.Equals("PLAY-BETA.cmd", StringComparison.OrdinalIgnoreCase)
@@ -50,7 +54,7 @@ namespace DuskLauncher
                 if (meta == null || !Files.SafeRel(rel)) continue;
                 var sha = (J.Str(meta, "sha256") ?? "").ToLowerInvariant();
                 if (!Regex.IsMatch(sha, "^[0-9a-f]{64}$")) continue;
-                var local = Path.Combine(baseDir, rel.Replace('/', '\\'));
+                var local = sub == null && IsLauncher(rel) ? SelfUpdate.ExePath : Path.Combine(baseDir, rel.Replace('/', '\\'));
                 if (sub == null && RunningFile(rel) && File.Exists(local + ".new")) local += ".new";
                 if (Files.Sha256(local) != sha) todo.Add(new Todo { Rel = rel, Local = local, Sha = sha, Size = J.Long(meta, "size") });
             }
@@ -101,7 +105,7 @@ namespace DuskLauncher
         {
             var removed = J.List(reply, "removed");
             if (removed.Count == 0) return;
-            if (File.Exists(pkg.P("PLAY-BETA.cmd.new")) || File.Exists(pkg.P(SelfUpdate.ExeName + ".new"))) return;
+            if (File.Exists(pkg.P("PLAY-BETA.cmd.new")) || File.Exists(SelfUpdate.ExePath + ".new")) return;
             int gone = 0;
             foreach (var o in removed)
             {
@@ -144,7 +148,7 @@ namespace DuskLauncher
                 if (hasPass && !always.Contains(rel)) continue;
                 var sha = (J.Str(meta, "sha256") ?? "").ToLowerInvariant();
                 if (!Regex.IsMatch(sha, "^[0-9a-f]{64}$")) continue;
-                var local = pkg.P(rel.Replace('/', '\\'));
+                var local = IsLauncher(rel) ? SelfUpdate.ExePath : pkg.P(rel.Replace('/', '\\'));
                 var target = RunningFile(rel) ? local + ".new" : local;
                 if (Files.Sha256(local) == sha || Files.Sha256(target) == sha) continue;
                 // beta_ca.pem: the CA pinned for THIS run stays in memory (BetaHttps read it at start); the new one is used next start
@@ -169,6 +173,8 @@ namespace DuskLauncher
     {
         public const string ExeName = "Duskbloods.exe";
         public static string Self { get { return Process.GetCurrentProcess().MainModule.FileName; } }
+        static string exePath;
+        public static string ExePath { get { return exePath ?? (exePath = Self); } set { exePath = value; } }   // tests set it
 
         public static void CleanupOld()
         {

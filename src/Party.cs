@@ -74,7 +74,7 @@ namespace DuskLauncher
         readonly TextBox box = new TextBox { CharacterCasing = CharacterCasing.Upper, MaxLength = 8, Width = 150 };
         readonly DuskButton join = Theme.SmallButton("Join"), leave = Theme.SmallButton("Leave"), gen = Theme.SmallButton("New code"), set = Theme.SmallButton("Set");
         readonly Label state = new Label { AutoSize = false, Font = Theme.Small };
-        readonly Panel leaderRow = new Panel { Visible = false, BackColor = Theme.Bg };
+        readonly Panel leaderRow = new Panel { Visible = false, BackColor = Color.Transparent };
         readonly ComboBox rules = new ComboBox(), fill = new ComboBox();
         static readonly string[] RuleIds = { "", "duo", "std" }, RuleText = { "Each player's own pick", "Duo (pairs)", "Standard" };
         static readonly string[] FillIds = { "closed", "premades", "fill" }, FillText = { "Just us", "Only other parties", "Randoms fill the seats" };
@@ -87,7 +87,7 @@ namespace DuskLauncher
 
         public PartyPanel()
         {
-            BackColor = Theme.Bg; Size = new Size(500, 186);
+            BackColor = Color.Transparent; Size = new Size(500, 186);
             var blurb = new Label
             {
                 Text = "Optional - leave it empty to play with anyone. Friends who join the same code are matched only with each other. " +

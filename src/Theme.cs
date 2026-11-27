@@ -109,10 +109,10 @@ namespace DuskLauncher
     public sealed class DuskProgress : Control
     {
         double v = -1; public double Value { get { return v; } set { v = value; Invalidate(); } }
-        public DuskProgress() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); Height = 6; }
+        public DuskProgress() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true); Height = 6; BackColor = Color.Transparent; }
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics; g.Clear(Theme.Bg);
+            var g = e.Graphics;
             if (v < 0) return;
             using (var b = new SolidBrush(Theme.PanelHi)) g.FillRectangle(b, 0, 0, Width, Height);
             int w = (int)(Width * Math.Max(0, Math.Min(1, v)));
@@ -124,15 +124,19 @@ namespace DuskLauncher
     public sealed class Banner : Control
     {
         public string Right1 = "", Right2 = "";
-        public Banner() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); Height = 104; Dock = DockStyle.Top; }
+        public Banner() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true); Height = 104; Dock = DockStyle.Top; BackColor = Theme.Bg; }
+        // its own slice of the window's art (no WinForms transparency: that left white specks in this area)
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            var img = Parent != null ? Parent.BackgroundImage : null;
+            if (img == null) { e.Graphics.Clear(Theme.Bg); return; }
+            e.Graphics.DrawImage(img, new Rectangle(0, 0, Width, Height), new Rectangle(Left, Top, Width, Height), GraphicsUnit.Pixel);
+        }
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             var r = ClientRectangle;
-            using (var b = new LinearGradientBrush(r, Color.FromArgb(58, 8, 14), Theme.Bg, 0f)) g.FillRectangle(b, r);
-            // a pale moon
-            using (var b = new PathGradientBrush(new[] { new Point(r.Width - 260, -60), new Point(r.Width - 60, -60), new Point(r.Width - 60, 140), new Point(r.Width - 260, 140) }))
-            { b.CenterColor = Color.FromArgb(40, 230, 200, 150); b.SurroundColors = new[] { Color.FromArgb(0, 0, 0, 0) }; g.FillRectangle(b, r.Width - 260, 0, 200, r.Height); }
+            using (var b = new LinearGradientBrush(r, Color.FromArgb(150, 10, 4, 6), Color.FromArgb(0, 10, 4, 6), 0f)) g.FillRectangle(b, r);
             using (var b = new SolidBrush(Color.FromArgb(90, 0, 0, 0))) g.DrawString("THE DUSKBLOODS", Theme.Title, b, 30, 22);
             using (var b = new LinearGradientBrush(new Rectangle(28, 18, 400, 50), Color.FromArgb(240, 214, 150), Theme.GoldDim, 90f)) g.DrawString("THE DUSKBLOODS", Theme.Title, b, 28, 20);
             TextRenderer.DrawText(g, "O N L I N E   B E T A", Theme.Small, new Point(34, 68), Theme.GoldDim);

@@ -31,9 +31,9 @@ namespace DuskLauncher
         volatile bool busy, gameRunning;
 
         readonly Banner banner = new Banner();
-        readonly Panel welcome = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
-        readonly Panel main = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
-        readonly Panel footer = new Panel { Dock = DockStyle.Bottom, Height = 92, BackColor = Theme.Bg };
+        readonly Panel welcome = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
+        readonly Panel main = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
+        readonly Panel footer = new Panel { Dock = DockStyle.Bottom, Height = 92, BackColor = Color.Transparent };
         readonly Panel detailsPanel = new Panel { Dock = DockStyle.Bottom, Height = 150, BackColor = Theme.Bg, Visible = false };
         readonly TextBox details = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
         readonly Label status = new Label { AutoSize = false, ForeColor = Theme.Muted, Font = Theme.Body };
@@ -57,6 +57,12 @@ namespace DuskLauncher
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             BuildFooter(); BuildMain(); BuildWelcome();
             Controls.Add(main); Controls.Add(welcome); Controls.Add(detailsPanel); Controls.Add(footer); Controls.Add(banner);
+            // the owner's game art behind everything (embedded); translucent cards keep the text readable
+            DoubleBuffered = true; BackgroundImageLayout = ImageLayout.None;
+            Resize += (s, e) => SetArt(); SetArt();
+            news.BackColor = checks.BackColor = Color.FromArgb(200, 18, 13, 15);
+            main.Paint += (s, e) => Art.Card(e.Graphics, new Rectangle(16, 8, 528, 340), 165);
+            welcome.Paint += (s, e) => Art.Card(e.Graphics, new Rectangle(170, 18, 580, 380), 190);
             welcome.Visible = false;
             Log.Line += (t, imp) => Ui(() =>
             {
@@ -64,6 +70,10 @@ namespace DuskLauncher
                 if (imp) status.Text = t;
             });
             HandleCreated += (s, e) => Theme.DarkTitleBar(this);
+            // the ready checks follow the folder (keys put in, game folder chosen) without a restart
+            var recheck = new System.Windows.Forms.Timer { Interval = 3000 };
+            recheck.Tick += (s, e) => { if (!busy && launch != null && main.Visible && opt.ShotsDir == null) SetChecks(); };
+            recheck.Start();
             FormClosing += (s, e) => { if (busy && e.CloseReason == CloseReason.UserClosing && MessageBox.Show(this, "An update is running. Close anyway? (It is tried again next start.)", "Duskbloods", MessageBoxButtons.YesNo) == DialogResult.No) e.Cancel = true; };
         }
 
@@ -113,6 +123,14 @@ namespace DuskLauncher
             main.Controls.AddRange(new Control[] { l0, version, vhint, l1, party, l3, news, l4, checks });
         }
 
+        void SetArt()
+        {
+            var old = BackgroundImage;
+            BackgroundImage = Art.Compose(ClientSize, banner.Height);
+            banner.Invalidate();
+            if (old != null) old.Dispose();
+        }
+
         void ShowDetails(bool on)
         {
             if (detailsPanel.Visible == on) return;
@@ -158,10 +176,11 @@ namespace DuskLauncher
             {
                 news.Controls.Clear();
                 foreach (var it in items)
-                    news.Controls.Add(new Label { Text = "\u25C6  " + it.Item1, ForeColor = it.Item2, AutoSize = false, Width = 288, Height = TextRenderer.MeasureText(it.Item1, Theme.Small, new Size(270, 400), TextFormatFlags.WordBreak).Height + 8, Font = Theme.Small });
+                    news.Controls.Add(new Label { Text = "\u25C6  " + it.Item1, BackColor = Color.Transparent, ForeColor = it.Item2, AutoSize = false, Width = 288, Height = TextRenderer.MeasureText(it.Item1, Theme.Small, new Size(270, 400), TextFormatFlags.WordBreak).Height + 8, Font = Theme.Small });
             });
         }
 
+        string checksSig;
         void SetChecks()
         {
             var rows = new List<Tuple<string, Check, Action, string>>
@@ -171,12 +190,16 @@ namespace DuskLauncher
                 Tuple.Create("Your keys", launch.Keys(), (Action)(() => OpenFolder(pkg.P("user", "keys"))), "Open folder"),
                 Tuple.Create("Folder path", launch.PathLength(), (Action)null, (string)null),
             };
+            var sig = string.Join("|", rows.Select(r => r.Item2.Ok ? "1" : r.Item2.Fix));
             Ui(() =>
             {
+                bool ready0 = rows.All(r => r.Item2.Ok) && last != null && last.Ok && string.IsNullOrEmpty(last.UpdateRequired);
+                if (sig == checksSig) { if (!gameRunning) play.Enabled = ready0 && !busy; return; }   // nothing changed: no redraw
+                checksSig = sig;
                 checks.Controls.Clear();
                 foreach (var r in rows)
                 {
-                    var p = new Panel { Width = 292, Height = r.Item2.Ok ? 24 : 58, BackColor = Theme.Panel, Margin = new Padding(0, 0, 0, 2) };
+                    var p = new Panel { Width = 292, Height = r.Item2.Ok ? 24 : 58, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 2) };
                     p.Controls.Add(new Label { Text = (r.Item2.Ok ? "\u2714  " : "\u2716  ") + r.Item1, ForeColor = r.Item2.Ok ? Theme.Good : Theme.Bad, Font = Theme.BodyBold, AutoSize = true, Location = new Point(0, 2) });
                     if (!r.Item2.Ok)
                     {
@@ -186,7 +209,7 @@ namespace DuskLauncher
                     checks.Controls.Add(p);
                 }
                 bool ready = rows.All(r => r.Item2.Ok) && last != null && last.Ok && string.IsNullOrEmpty(last.UpdateRequired);
-                play.Enabled = ready && !busy;
+                play.Enabled = ready && !busy && !gameRunning;
             });
         }
 
@@ -198,7 +221,10 @@ namespace DuskLauncher
             {
                 version.Items.Clear();
                 foreach (var it in items) version.Items.Add(new VersionItem { Client = it.Item1, Label = it.Item2 });
-                version.SelectedIndex = 0;
+                // the last pick, while that test client is still offered (else the normal client)
+                var lastPick = pkg.ReadLine1("user", "beta", "launcher_version.txt");
+                int idx = items.FindIndex(it => it.Item1 != null && it.Item1 == lastPick);
+                version.SelectedIndex = idx > 0 ? idx : 0;
                 version.Enabled = items.Count > 1;
             });
         }
@@ -330,6 +356,7 @@ namespace DuskLauncher
             var client = (version.SelectedItem as VersionItem) != null ? ((VersionItem)version.SelectedItem).Client : null;
             var clientLabel = version.SelectedItem != null ? version.SelectedItem.ToString() : "";
             busy = true; play.Enabled = false;
+            try { File.WriteAllText(pkg.P("user", "beta", "launcher_version.txt"), client ?? "normal"); } catch { }
             Task.Run(() =>
             {
                 try { PlayFlow(client, clientLabel); }
@@ -352,13 +379,18 @@ namespace DuskLauncher
             var game = launch.GameFolder;
             var server = api.Door.Addr;
             var lan = opt.Mock ? "192.0.2.10" : Launch.LocalAddressTowards(server);
-            var env = launch.BuildEnv(game, server, signin.Pass, pkg.ReadLine1("user", "beta", "name.txt"), lan, client);
+            string joinServer, envSource;
+            var env = launch.GameEnv(game, server, signin.Pass, pkg.ReadLine1("user", "beta", "name.txt"), lan, client, clientLabel, out joinServer, out envSource);
+            string share; env.TryGetValue("EDEN_NX2_DUSK_SHARE", out share);
+            var badShare = string.IsNullOrEmpty(share) || System.Text.RegularExpressions.Regex.IsMatch(share, "^net://:|^net://$|^net:///");
+            Log.Info("Version: " + clientLabel + (client == null ? "" : " (" + client + ")") + ". Settings from the " + envSource + ".");
+            if (badShare) { Log.Info("Not started: the server link setting is empty (EDEN_NX2_DUSK_SHARE) - check user\\beta\\local.cmd, or use PLAY-BETA.cmd."); return; }
             if (opt.DryRun)
             {
                 // the PROTOTYPE: show what would start; nothing is changed, nothing is started
-                var lines = new List<string> { "WOULD START (prototype, nothing was started):", "  " + (client == null ? "" : client + "\\") + Pkg.LauncherExe + " --two-instances --join <front door>", "  version: " + clientLabel + ", party: " + (party.Current.Code == "" ? "none" : party.Current.Code), "  environment:" };
+                var lines = new List<string> { "WOULD START (prototype, nothing was started):", "  " + (client == null ? "" : client + "\\") + Pkg.LauncherExe + " --two-instances --join <front door>", "  version: " + clientLabel + ", settings from: " + envSource + ", join " + (joinServer == server ? "front door" : "SERVER from local.cmd") + ", party: " + (party.Current.Code == "" ? "none" : party.Current.Code), "  environment:" };
                 foreach (var kv in env.OrderBy(k => k.Key))
-                    lines.Add("    " + kv.Key + " = " + (kv.Value == null ? "(removed)" : kv.Key == "EDEN_NX2_DUSK_TOKEN" ? "<your pass>" : kv.Key == "EDEN_NX2_DUSK_SHARE" ? "net://<relay>/..." : kv.Key == "DUSK_ZT_IP" ? "<this PC>" : kv.Key == "DUSK_GAME" ? @"<your game folder>\base\exefs\main" : kv.Value));
+                    lines.Add("    " + kv.Key + " = " + (kv.Value == null ? "(removed)" : kv.Key == "EDEN_NX2_DUSK_TOKEN" ? "<your pass>" : kv.Key == "EDEN_NX2_DUSK_SHARE" ? System.Text.RegularExpressions.Regex.Replace(kv.Value, "^net://[^:/]*", "net://" + (badShare ? "<EMPTY!>" : "<address>")) : kv.Key == "DUSK_ZT_IP" ? "<this PC>" : kv.Key == "DUSK_GAME" ? @"<your game folder>\base\exefs\main" : kv.Value));
                 foreach (var l in lines) Log.Detail(l);
                 Log.Info("Prototype: the start was only simulated (see Details).");
                 Ui(() => ShowDetails(true));
@@ -374,7 +406,7 @@ namespace DuskLauncher
                 gameRunning = true;
                 // the window stays open (behind the game): the party box works until the player presses search
                 Ui(() => { play.Text = "PLAYING"; version.Enabled = false; });
-                using (var p = launch.Start(env, server, client))
+                using (var p = launch.Start(env, joinServer, client))
                 using (var stop = new CancellationTokenSource())
                 {
                     var poller = new LogPoller(pkg, api, signin.Pass);
@@ -408,7 +440,20 @@ namespace DuskLauncher
         static void OpenFolder(string f) { Directory.CreateDirectory(f); Process.Start("explorer.exe", "\"" + f + "\""); }
 
         // ---------------- screenshots of the prototype (mock mode only) ----------------
-        public void Shot(string file) { using (var b = new Bitmap(Width, Height)) { DrawToBitmap(b, new Rectangle(0, 0, Width, Height)); b.Save(file, System.Drawing.Imaging.ImageFormat.Png); } }
+        // this window only, as Windows shows it (PrintWindow with full content, like the harness' per-window pictures);
+        // DrawToBitmap left transparent holes top right that are not on screen. Fallback: DrawToBitmap.
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+        public void Shot(string file)
+        {
+            Refresh(); Application.DoEvents();
+            using (var b = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            {
+                bool ok;
+                using (var g = Graphics.FromImage(b)) { var hdc = g.GetHdc(); ok = PrintWindow(Handle, hdc, 2 /* PW_RENDERFULLCONTENT */); g.ReleaseHdc(hdc); }
+                if (!ok) DrawToBitmap(b, new Rectangle(0, 0, Width, Height));
+                b.Save(file, System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
         public void ShotScenes(string dir)
         {
             Directory.CreateDirectory(dir);
