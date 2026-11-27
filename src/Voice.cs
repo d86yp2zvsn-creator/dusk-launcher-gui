@@ -1,10 +1,14 @@
 // Voice.cs - Voice & Audio settings (user\beta\voice.ini) and the window to change them.
-// Passed to the game as the v430+ voice engine's variables (dusk_voice_engine.cpp EngineStart):
-//   EDEN_NX2_DUSK_VOICE 1/0, _IN / _OUT (part of the Windows device name, case-sensitive; empty = Windows default),
-//   _MIC_VOLUME 0..400 (%), _VOLUME 0..200 (%), _PTT (A-Z, 0-9, F1-F12, CAPSLOCK, TAB, LALT, MOUSE4, MOUSE5),
-//   _MODE ptt|vad, _SYSPROC 1/0, _PAN 1/0/-1, _MICTEST 1/0. Clients without voice ignore them.
-// Only written into the game's environment once the player saved the page (no voice.ini = the release's own defaults,
-// e.g. a test client's client_env.cmd).
+// voice.ini is SHARED with the game (voice session 2026-11-27): the v430 voice-settings build re-reads it every 2 s and
+// applies changes at once (mic / output / system_processing reopen the audio), and rewrites it after an in-game chat
+// command (/vol, /mic, /ptt, /voice ...). So the window writes it on every change, atomically (voice.ini.tmp -> rename),
+// and reads it fresh whenever it opens. Format (the game's; unknown keys ignored):
+//   [voice]  enabled=1|0  mode=ptt|vad  ptt_key=B  volume=0..200  mic_volume=0..400  input=<part of the mic's name>
+//            output=<part of the output's name>  system_processing=1|0  pan=1|0|-1  mic_test=1|0
+// The launcher's 0.1.2-0.2.1 keys (voice, in, out, ptt, sysproc, mictest) are still read.
+// At start the same values also go out as the EDEN_NX2_DUSK_VOICE_* variables for clients that do not read voice.ini
+// yet; a client that reads it lets voice.ini win. EDEN_NX2_DUSK_VOICE (the engine itself) stays on for such clients
+// even with enabled=0, so voice can be switched on again in the game.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -24,6 +28,8 @@ namespace DuskLauncher
         public bool Saved;   // voice.ini exists
 
         public static readonly string[] Keys;
+        // keys the game uses by default (voice session): a push-to-talk key there also does something in the game
+        public static readonly string[] GameKeys = { "C", "X", "V", "Z", "F", "G", "Q", "E", "R", "T", "M", "N", "W", "S", "A", "D", "I", "K", "J", "L", "7", "8" };
         static VoiceSettings()
         {
             var k = new List<string>();
@@ -38,55 +44,88 @@ namespace DuskLauncher
             k = (k ?? "").Trim().ToUpperInvariant();
             return Keys.Contains(k) ? k : "B";
         }
+        public static bool IsGameKey(string k) { return GameKeys.Contains(NormKey(k)); }
 
-        static string File(Pkg pkg) { return pkg.P("user", "beta", "voice.ini"); }
+        public static string FilePath(Pkg pkg) { return pkg.P("user", "beta", "voice.ini"); }
 
         public static VoiceSettings Load(Pkg pkg)
         {
             var v = new VoiceSettings();
-            var f = File(pkg);
-            if (!System.IO.File.Exists(f)) return v;
+            var f = FilePath(pkg);
+            string[] lines;
+            try { if (!File.Exists(f)) return v; lines = ReadShared(f); } catch { return v; }
             v.Saved = true;
-            foreach (var line in System.IO.File.ReadAllLines(f, Encoding.UTF8))
+            foreach (var line in lines)
             {
-                int eq = line.IndexOf('='); if (eq <= 0 || line.TrimStart().StartsWith("#")) continue;
-                var k = line.Substring(0, eq).Trim().ToLowerInvariant(); var val = line.Substring(eq + 1).Trim();
-                int n; int.TryParse(val, out n);
+                var t = line.Trim();
+                if (t.Length == 0 || t.StartsWith("#") || t.StartsWith(";") || t.StartsWith("[")) continue;
+                int eq = t.IndexOf('='); if (eq <= 0) continue;
+                var k = t.Substring(0, eq).Trim().ToLowerInvariant(); var val = t.Substring(eq + 1).Trim();
+                int c = val.IndexOf(" ("); if (c >= 0 && k != "input" && k != "output" && k != "in" && k != "out") val = val.Substring(0, c).Trim();
+                int n; bool num = int.TryParse(val, out n);
                 switch (k)
                 {
-                    case "voice": v.On = val != "0"; break;
-                    case "in": v.In = val; break;
-                    case "out": v.Out = val; break;
-                    case "mic_volume": v.MicVolume = Clamp(n, 0, 400, 100, val); break;
-                    case "volume": v.Volume = Clamp(n, 0, 200, 100, val); break;
-                    case "ptt": v.Ptt = NormKey(val); break;
-                    case "mode": v.Mode = val == "vad" ? "vad" : "ptt"; break;
-                    case "sysproc": v.SysProc = val != "0"; break;
-                    case "pan": v.Pan = Clamp(n, -1, 1, 1, val); break;
-                    case "mictest": v.MicTest = val == "1"; break;
+                    case "enabled": case "voice": if (val == "0" || val == "1") v.On = val == "1"; break;
+                    case "input": case "in": v.In = val; break;
+                    case "output": case "out": v.Out = val; break;
+                    case "mic_volume": if (num) v.MicVolume = Math.Max(0, Math.Min(400, n)); break;
+                    case "volume": if (num) v.Volume = Math.Max(0, Math.Min(200, n)); break;
+                    case "ptt_key": case "ptt": if (Keys.Contains(val.ToUpperInvariant())) v.Ptt = val.ToUpperInvariant(); break;
+                    case "mode": if (val == "vad" || val == "ptt") v.Mode = val; break;
+                    case "system_processing": case "sysproc": if (val == "0" || val == "1") v.SysProc = val == "1"; break;
+                    case "pan": if (num && n >= -1 && n <= 1) v.Pan = n; break;
+                    case "mic_test": case "mictest": if (val == "0" || val == "1") v.MicTest = val == "1"; break;
                 }
             }
             return v;
         }
-        static int Clamp(int n, int lo, int hi, int def, string raw) { return raw.Length == 0 ? def : Math.Max(lo, Math.Min(hi, n)); }
+        // the game may be writing it: read with full sharing
+        static string[] ReadShared(string f)
+        {
+            using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var r = new StreamReader(fs, Encoding.UTF8))
+                return r.ReadToEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+        }
 
+        public string Text()
+        {
+            return "[voice]\r\n" +
+                   "enabled=" + (On ? "1" : "0") + "\r\n" +
+                   "mode=" + Mode + "\r\n" +
+                   "ptt_key=" + NormKey(Ptt) + "\r\n" +
+                   "volume=" + Volume + "\r\n" +
+                   "mic_volume=" + MicVolume + "\r\n" +
+                   "input=" + In + "\r\n" +
+                   "output=" + Out + "\r\n" +
+                   "system_processing=" + (SysProc ? "1" : "0") + "\r\n" +
+                   "pan=" + Pan + "\r\n" +
+                   "mic_test=" + (MicTest ? "1" : "0") + "\r\n";
+        }
+
+        // atomic: voice.ini.tmp, then rename over voice.ini (the game never reads half a file)
         public void Save(Pkg pkg)
         {
             Directory.CreateDirectory(pkg.UserBeta);
-            var lines = new[]
+            var f = FilePath(pkg); var tmp = f + ".tmp";
+            File.WriteAllText(tmp, Text(), new UTF8Encoding(false));
+            for (int i = 0; ; i++)
             {
-                "# Voice & Audio settings of the Duskbloods launcher (passed to the game when it starts)",
-                "voice=" + (On ? "1" : "0"), "in=" + In, "out=" + Out, "mic_volume=" + MicVolume, "volume=" + Volume,
-                "ptt=" + NormKey(Ptt), "mode=" + Mode, "sysproc=" + (SysProc ? "1" : "0"), "pan=" + Pan, "mictest=" + (MicTest ? "1" : "0"),
-            };
-            System.IO.File.WriteAllLines(File(pkg), lines, new UTF8Encoding(false));
+                try
+                {
+                    if (File.Exists(f)) File.Replace(tmp, f, null); else File.Move(tmp, f);
+                    break;
+                }
+                catch (IOException) { if (i >= 5) throw; System.Threading.Thread.Sleep(40); }   // the game reading it right now
+            }
             Saved = true;
         }
 
-        public void AddEnv(Dictionary<string, string> env)
+        // clientReadsIni: the client re-reads voice.ini itself (then voice.ini decides on / off live)
+        public void AddEnv(Dictionary<string, string> env, bool clientReadsIni)
         {
             if (!Saved) return;
-            env["EDEN_NX2_DUSK_VOICE"] = On ? "1" : "0";
+            if (On) env["EDEN_NX2_DUSK_VOICE"] = "1";
+            else if (!clientReadsIni) env["EDEN_NX2_DUSK_VOICE"] = "0";   // older clients: the only way to switch voice off
             env["EDEN_NX2_DUSK_VOICE_IN"] = string.IsNullOrEmpty(In) ? null : In;
             env["EDEN_NX2_DUSK_VOICE_OUT"] = string.IsNullOrEmpty(Out) ? null : Out;
             env["EDEN_NX2_DUSK_VOICE_MIC_VOLUME"] = MicVolume.ToString();
@@ -105,18 +144,19 @@ namespace DuskLauncher
                    "  |  Mic: " + (In == "" ? "Windows default" : In) + "  |  Out: " + (Out == "" ? "Windows default" : Out);
         }
 
-        // does this emulator build know voice? (it carries the variable name) - cached per file + time
+        // does this emulator build know voice / read voice.ini? (the names are in the exe) - cached per file + time
         static readonly Dictionary<string, bool> supportCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        public static bool? ClientHasVoice(string exe)
+        public static bool? ClientHasVoice(string exe) { return ExeHas(exe, "EDEN_NX2_DUSK_VOICE"); }
+        public static bool? ClientReadsVoiceIni(string exe) { return ExeHas(exe, "voice.ini"); }
+        static bool? ExeHas(string exe, string text)
         {
             try
             {
                 var fi = new FileInfo(exe); if (!fi.Exists) return null;
-                var key = exe + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
+                var key = text + "|" + exe + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
                 bool r;
                 lock (supportCache) if (supportCache.TryGetValue(key, out r)) return r;
-                var needle = Encoding.ASCII.GetBytes("EDEN_NX2_DUSK_VOICE");
-                r = Contains(exe, needle);
+                r = Contains(exe, Encoding.ASCII.GetBytes(text)) || Contains(exe, Encoding.Unicode.GetBytes(text));
                 lock (supportCache) supportCache[key] = r;
                 return r;
             }
@@ -170,9 +210,13 @@ namespace DuskLauncher
         readonly CheckBox sysproc = Box("Windows microphone processing (echo / noise reduction, if your mic offers it)");
         readonly CheckBox ingameTest = Box("In-game mic test: hear yourself in the game, nothing is sent");
         readonly LevelMeter meter = new LevelMeter();
-        readonly DuskButton test = Theme.SmallButton("Test mic"), pick = Theme.SmallButton("Press a key"), save = new DuskButton { Kind = DuskButton.Style.Play, Text = "SAVE", Font = Theme.Heading }, cancel = Theme.SmallButton("Cancel");
+        readonly DuskButton test = Theme.SmallButton("Test mic"), pick = Theme.SmallButton("Press a key"), save = new DuskButton { Kind = DuskButton.Style.Play, Text = "DONE", Font = Theme.Heading }, cancel = Theme.SmallButton("Undo changes");
         readonly Timer tick = new Timer { Interval = 50 };
         Audio.MicTest live; bool picking;
+        // live file sharing with the game (voice.ini): what the file held when the window opened (Cancel puts it back),
+        // what we wrote last (to see the game's own rewrites), and a write throttle while a slider moves
+        readonly bool originalExisted; readonly string originalText;
+        string lastText; bool dirty, loading = true; DateTime lastWrite = DateTime.MinValue, lastPoll = DateTime.UtcNow;
 
         static CheckBox Box(string t) { return new CheckBox { Text = t, ForeColor = Theme.Text, AutoSize = true, Font = Theme.Body, BackColor = Color.Transparent }; }
         static RadioButton Radio(string t) { return new RadioButton { Text = t, ForeColor = Theme.Text, AutoSize = true, Font = Theme.Body, BackColor = Color.Transparent }; }
@@ -182,6 +226,10 @@ namespace DuskLauncher
         public VoiceForm(Pkg p, string versionNote)
         {
             pkg = p; s = VoiceSettings.Load(p);
+            var vf = VoiceSettings.FilePath(p);
+            originalExisted = File.Exists(vf);
+            try { originalText = originalExisted ? File.ReadAllText(vf) : null; } catch { originalText = null; }
+            lastText = s.Saved ? s.Text() : null;
             Text = "Voice & Audio"; BackColor = Theme.Bg; ForeColor = Theme.Text; Font = Theme.Body;
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(640, 650); FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = true; MinimizeBox = false; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
@@ -191,7 +239,8 @@ namespace DuskLauncher
             int x = 24, y = 18;
             Action<Control, int> at = (c, h) => { c.Location = new Point(x, y); Controls.Add(c); y += h; };
             at(new Label { UseMnemonic = false, Text = "VOICE & AUDIO", Font = Theme.Heading, ForeColor = Theme.GoldDim, AutoSize = true }, 28);
-            at(Txt(versionNote), 24);
+            at(Txt(versionNote), 20);
+            at(Txt("Changes are saved at once; a running game with live voice settings applies them within 2 seconds."), 24);
             at(on, 32);
 
             at(new Label { Text = "Microphone", ForeColor = Theme.Gold, Font = Theme.BodyBold, AutoSize = true }, 24);
@@ -222,15 +271,16 @@ namespace DuskLauncher
             AcceptButton = null;
 
             // values
-            on.Checked = s.On;
-            FillDevices(mic, Audio.Devices(1), s.In); FillDevices(outDev, Audio.Devices(0), s.Out);
-            micVol.Value = s.MicVolume; vol.Value = s.Volume;
-            ptt.SelectedItem = VoiceSettings.NormKey(s.Ptt);
-            modePtt.Checked = s.Mode != "vad"; modeVad.Checked = s.Mode == "vad";
-            sysproc.Checked = s.SysProc; ingameTest.Checked = s.MicTest;
-            pan.SelectedIndex = s.Pan == 0 ? 1 : s.Pan < 0 ? 2 : 0;
+            devIn = Audio.Devices(1); devOut = Audio.Devices(0);
+            ShowValues(s);
+            loading = false;
             Labels();
 
+            EventHandler changed = (o, e) => { if (!loading) dirty = true; };
+            foreach (var c in new Control[] { on, modePtt, modeVad, sysproc, ingameTest }) ((ButtonBase)c).Click += changed;
+            on.CheckedChanged += changed; sysproc.CheckedChanged += changed; ingameTest.CheckedChanged += changed; modePtt.CheckedChanged += changed;
+            foreach (var c in new[] { mic, outDev, ptt, pan }) c.SelectedIndexChanged += changed;
+            micVol.ValueChanged += changed; vol.ValueChanged += changed;
             micVol.ValueChanged += (o, e) => { Labels(); if (live != null) live.MicGain = micVol.Value / 100f; };
             vol.ValueChanged += (o, e) => { Labels(); if (live != null) live.OutGain = vol.Value / 100f; };
             mic.SelectedIndexChanged += (o, e) => RestartMeter();
@@ -241,10 +291,12 @@ namespace DuskLauncher
             KeyPreview = true;
             KeyDown += (o, e) => { if (!picking) return; e.Handled = e.SuppressKeyPress = true; var k = KeyName(e); picking = false; if (k != null) ptt.SelectedItem = k; Labels(); };
             MouseDown += (o, e) => { if (!picking) return; if (e.Button == MouseButtons.XButton1) ptt.SelectedItem = "MOUSE4"; else if (e.Button == MouseButtons.XButton2) ptt.SelectedItem = "MOUSE5"; picking = false; Labels(); };
-            save.Click += (o, e) => { Store(); s.Save(pkg); DialogResult = DialogResult.OK; Close(); };
-            cancel.Click += (o, e) => { DialogResult = DialogResult.Cancel; Close(); };
+            save.Click += (o, e) => { Flush(true); DialogResult = DialogResult.OK; Close(); };
+            cancel.Click += (o, e) => { Restore(); DialogResult = DialogResult.Cancel; Close(); };
             tick.Tick += (o, e) =>
             {
+                Flush(false);
+                Poll();
                 if (live == null) return;
                 meter.Value = live.Level;
                 if (live.Error != null) { micState.Text = "Microphone: " + live.Error; micState.ForeColor = Theme.Bad; }
@@ -252,10 +304,89 @@ namespace DuskLauncher
             Shown += (o, e) => { RestartMeter(); tick.Start(); };
             Dpi.Fit(this, new Size(520, 360));
             save.Anchor = cancel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            FormClosing += (o, e) => { if (DialogResult != DialogResult.Cancel) Flush(true); };   // the title-bar X keeps the changes
             FormClosed += (o, e) => { tick.Stop(); if (live != null) live.Dispose(); live = null; };
         }
 
         public bool StartMeter = true;   // screenshots: no microphone
+        List<Audio.Device> devIn, devOut;
+
+        void ShowValues(VoiceSettings v)
+        {
+            bool was = loading; loading = true;
+            on.Checked = v.On;
+            FillDevices(mic, devIn, v.In); FillDevices(outDev, devOut, v.Out);
+            micVol.Value = v.MicVolume; vol.Value = v.Volume;
+            ptt.SelectedItem = VoiceSettings.NormKey(v.Ptt);
+            modePtt.Checked = v.Mode != "vad"; modeVad.Checked = v.Mode == "vad";
+            sysproc.Checked = v.SysProc; ingameTest.Checked = v.MicTest;
+            pan.SelectedIndex = v.Pan == 0 ? 1 : v.Pan < 0 ? 2 : 0;
+            loading = was;
+        }
+
+        // write voice.ini when something changed (at most every 150 ms while a slider moves; at once with force)
+        void Flush(bool force)
+        {
+            if (!dirty || (!force && (DateTime.UtcNow - lastWrite).TotalMilliseconds < 150)) return;
+            dirty = false;
+            Store();
+            var text = s.Text();
+            if (text == lastText) return;
+            try { s.Save(pkg); lastText = text; lastWrite = DateTime.UtcNow; }
+            catch (Exception ex) { dirty = true; micState.Text = "Could not save the voice settings (" + ex.Message + ") - trying again."; micState.ForeColor = Theme.Bad; }
+        }
+
+        // the game rewrites voice.ini after an in-game chat command (/vol, /mic, /ptt, /voice ...): show its values
+        void Poll()
+        {
+            if (dirty || (DateTime.UtcNow - lastPoll).TotalSeconds < 2) return;
+            lastPoll = DateTime.UtcNow;
+            var now = VoiceSettings.Load(pkg);
+            if (!now.Saved) return;
+            var text = now.Text();
+            if (text == lastText) return;
+            lastText = text;
+            CopyInto(now, s);
+            ShowValues(s); Labels();
+        }
+        static void CopyInto(VoiceSettings a, VoiceSettings b)
+        {
+            b.On = a.On; b.In = a.In; b.Out = a.Out; b.MicVolume = a.MicVolume; b.Volume = a.Volume; b.Ptt = a.Ptt;
+            b.Mode = a.Mode; b.SysProc = a.SysProc; b.Pan = a.Pan; b.MicTest = a.MicTest; b.Saved = true;
+        }
+
+        // self-test (DuskSelftest): a slider change is written; the game's rewrite is picked up; Undo restores the file
+        internal string SelfCheck()
+        {
+            var f = VoiceSettings.FilePath(pkg);
+            vol.Value = 137; Flush(true);
+            if (VoiceSettings.Load(pkg).Volume != 137) return "slider change not written";
+            var game = VoiceSettings.Load(pkg); game.Volume = 55; game.Ptt = "F6"; game.Save(pkg);   // as after /vol 55 /ptt F6
+            lastPoll = DateTime.MinValue; Poll();
+            if (vol.Value != 55 || (ptt.SelectedItem as string) != "F6") return "game's rewrite not shown";
+            micVol.Value = 222; Flush(true);
+            var after = VoiceSettings.Load(pkg);
+            if (after.MicVolume != 222 || after.Volume != 55 || after.Ptt != "F6") return "change after the game's rewrite lost the game's values";
+            Restore();
+            var back = File.Exists(f) ? File.ReadAllText(f) : null;
+            if (back != originalText) return "Undo did not restore the file";
+            return null;
+        }
+
+        // "Undo changes": the file as it was when the window opened (atomically), or no file if there was none
+        void Restore()
+        {
+            dirty = false;
+            var f = VoiceSettings.FilePath(pkg);
+            try
+            {
+                if (!originalExisted) { if (File.Exists(f)) File.Delete(f); return; }
+                var tmp = f + ".tmp";
+                File.WriteAllText(tmp, originalText ?? "", new UTF8Encoding(false));
+                if (File.Exists(f)) File.Replace(tmp, f, null); else File.Move(tmp, f);
+            }
+            catch { }
+        }
 
         static void FillDevices(ComboBox c, List<Audio.Device> devs, string chosen)
         {
@@ -311,6 +442,7 @@ namespace DuskLauncher
                                         : "The bar shows your microphone level. \"Test mic\" plays it back to you.";
             if (!picking) { keyHint.Text = modePtt.Checked ? "hold it while you talk" : "(not used with voice activation)"; keyHint.ForeColor = Theme.Muted; }
             ptt.Enabled = pick.Enabled = modePtt.Checked;
+            if (!picking && modePtt.Checked && VoiceSettings.IsGameKey(ptt.SelectedItem as string)) { keyHint.Text = "also a game key - better pick another"; keyHint.ForeColor = Theme.Bad; }
         }
 
         void Store()

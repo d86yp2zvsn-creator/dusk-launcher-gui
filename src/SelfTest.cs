@@ -192,17 +192,48 @@ namespace DuskLauncher
 
             // Voice & Audio: voice.ini -> the voice engine's variables (formats of dusk_voice_engine.cpp)
             var vs0 = VoiceSettings.Load(pkg);
-            var e0 = new Dictionary<string, string>(); vs0.AddEnv(e0);
+            var e0 = new Dictionary<string, string>(); vs0.AddEnv(e0, false);
             T("voice: nothing passed before the player saved the page", !vs0.Saved && e0.Count == 0);
             new VoiceSettings { On = true, In = "Microphone (USB Headset)", Out = "", MicVolume = 250, Volume = 80, Ptt = "f5", Mode = "vad", SysProc = false, Pan = -1, MicTest = true }.Save(pkg);
-            var vs = VoiceSettings.Load(pkg); var ev = new Dictionary<string, string>(); vs.AddEnv(ev);
+            var vs = VoiceSettings.Load(pkg); var ev = new Dictionary<string, string>(); vs.AddEnv(ev, false);
+            var iniText = File.ReadAllText(pkg.P("user", "beta", "voice.ini"));
+            T("voice: file in the game's format ([voice] enabled / mode / ptt_key / volume / mic_volume / input / output / system_processing / pan / mic_test)",
+              iniText.StartsWith("[voice]\r\n") && iniText.Contains("enabled=1\r\n") && iniText.Contains("mode=vad\r\n") && iniText.Contains("ptt_key=F5\r\n")
+              && iniText.Contains("volume=80\r\n") && iniText.Contains("mic_volume=250\r\n") && iniText.Contains("input=Microphone (USB Headset)\r\n")
+              && iniText.Contains("output=\r\n") && iniText.Contains("system_processing=0\r\n") && iniText.Contains("pan=-1\r\n") && iniText.Contains("mic_test=1\r\n")
+              && !File.Exists(pkg.P("user", "beta", "voice.ini.tmp")));
             T("voice: saved + read back", vs.Saved && vs.In == "Microphone (USB Headset)" && vs.MicVolume == 250 && vs.Ptt == "F5" && vs.Mode == "vad" && !vs.SysProc && vs.Pan == -1 && vs.MicTest);
             T("voice: env as the engine reads it", ev["EDEN_NX2_DUSK_VOICE"] == "1" && ev["EDEN_NX2_DUSK_VOICE_IN"] == "Microphone (USB Headset)" && ev["EDEN_NX2_DUSK_VOICE_OUT"] == null
               && ev["EDEN_NX2_DUSK_VOICE_MIC_VOLUME"] == "250" && ev["EDEN_NX2_DUSK_VOICE_VOLUME"] == "80" && ev["EDEN_NX2_DUSK_VOICE_PTT"] == "F5"
               && ev["EDEN_NX2_DUSK_VOICE_MODE"] == "vad" && ev["EDEN_NX2_DUSK_VOICE_SYSPROC"] == "0" && ev["EDEN_NX2_DUSK_VOICE_PAN"] == "-1" && ev["EDEN_NX2_DUSK_VOICE_MICTEST"] == "1");
             File.WriteAllText(pkg.P("user", "beta", "voice.ini"), "voice=0\r\nmic_volume=999\r\nvolume=-5\r\nptt=ESC\r\nmode=xyz\r\npan=7\r\n");
-            var vb = VoiceSettings.Load(pkg); var eb = new Dictionary<string, string>(); vb.AddEnv(eb);
-            T("voice: out-of-range values clamped to the engine's ranges, unknown key -> B", eb["EDEN_NX2_DUSK_VOICE"] == "0" && vb.MicVolume == 400 && vb.Volume == 0 && vb.Ptt == "B" && vb.Mode == "ptt" && vb.Pan == 1);
+            var vb = VoiceSettings.Load(pkg); var eb = new Dictionary<string, string>(); vb.AddEnv(eb, false);
+            T("voice: launcher 0.2.1 file still read; out-of-range clamped, bad values keep the default", !vb.On && eb["EDEN_NX2_DUSK_VOICE"] == "0" && vb.MicVolume == 400 && vb.Volume == 0 && vb.Ptt == "B" && vb.Mode == "ptt" && vb.Pan == 1);
+            // the game's own rewrite (after /vol etc.): comments after values, unknown keys, a bad value
+            File.WriteAllText(pkg.P("user", "beta", "voice.ini"), "[voice]\r\nenabled=0\r\nmode=ptt\r\nptt_key=MOUSE4\r\nvolume=150   (voice output 0..200)\r\nmic_volume=abc\r\ninput=Realtek\r\nfuture_key=7\r\n");
+            var vg = VoiceSettings.Load(pkg);
+            T("voice: the game's file read (comment after a value, unknown key ignored, bad value keeps the old one)", !vg.On && vg.Ptt == "MOUSE4" && vg.Volume == 150 && vg.MicVolume == 100 && vg.In == "Realtek");
+            var eg = new Dictionary<string, string>(); vg.AddEnv(eg, true);
+            T("voice: off + client reads voice.ini -> the engine is NOT switched off at start (can be turned on in the game)", !eg.ContainsKey("EDEN_NX2_DUSK_VOICE"));
+            var eo = new Dictionary<string, string>(); vg.AddEnv(eo, false);
+            T("voice: off + older client -> EDEN_NX2_DUSK_VOICE=0", eo["EDEN_NX2_DUSK_VOICE"] == "0");
+            T("voice: game keys flagged (A, 7), free keys not (B, F5, MOUSE4)", VoiceSettings.IsGameKey("a") && VoiceSettings.IsGameKey("7") && !VoiceSettings.IsGameKey("B") && !VoiceSettings.IsGameKey("F5") && !VoiceSettings.IsGameKey("MOUSE4"));
+            // atomic save while the "game" holds the file open for reading (shared, like its 2 s re-read)
+            using (var hold = new FileStream(pkg.P("user", "beta", "voice.ini"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                bool saved = true; try { new VoiceSettings { Volume = 42 }.Save(pkg); } catch { saved = false; }
+                T("voice: atomic save works while the game has the file open", saved && VoiceSettings.Load(pkg).Volume == 42);
+            }
+            // the window, live: write on change, show the game's rewrite, Undo (no microphone opened)
+            new VoiceSettings { Volume = 90, Ptt = "B" }.Save(pkg);
+            var before = File.ReadAllText(pkg.P("user", "beta", "voice.ini"));
+            string vcheck;
+            using (var vfm = new VoiceForm(pkg, "test") { StartMeter = false }) vcheck = vfm.SelfCheck();
+            T("voice window: change written at once, game's rewrite shown, Undo restores (" + (vcheck ?? "ok") + ")", vcheck == null && File.ReadAllText(pkg.P("user", "beta", "voice.ini")) == before);
+            var iniProbe = Path.Combine(Path.GetTempPath(), "dusk_voiceini_probe.bin");
+            File.WriteAllBytes(iniProbe, Enumerable.Repeat((byte)0, 4096).Concat(Encoding.Unicode.GetBytes("user/beta/voice.ini")).ToArray());
+            T("voice: a client that reads voice.ini is recognised (UTF-16 name)", VoiceSettings.ClientReadsVoiceIni(iniProbe) == true);
+            File.Delete(iniProbe);
             File.Delete(pkg.P("user", "beta", "voice.ini"));
             var hasVoiceExe = Path.Combine(Path.GetTempPath(), "dusk_voice_probe.bin");
             File.WriteAllBytes(hasVoiceExe, Enumerable.Repeat((byte)7, (1 << 20) - 5).Concat(Encoding.ASCII.GetBytes("xxEDEN_NX2_DUSK_VOICE_PTT")).ToArray());   // across a 1 MB read boundary

@@ -410,7 +410,8 @@ namespace DuskLauncher
             // setup only: never a lobby / party preset into the game; the player's Voice & Audio settings last
             env["DUSK_LOBBY"] = null; env["DUSK_PARTY"] = null;
             var voice = VoiceSettings.Load(pkg);
-            voice.AddEnv(env);
+            var clientExe = client == null ? pkg.P(Pkg.EmulatorExe) : pkg.P(client, Pkg.EmulatorExe);
+            voice.AddEnv(env, VoiceSettings.ClientReadsVoiceIni(clientExe) == true);
             string share; env.TryGetValue("EDEN_NX2_DUSK_SHARE", out share);
             var badShare = string.IsNullOrEmpty(share) || System.Text.RegularExpressions.Regex.IsMatch(share, "^net://:|^net://$|^net:///");
             Log.Info("Version: " + clientLabel + (client == null ? "" : " (" + client + ")") + ". Settings from the " + envSource + ".");
