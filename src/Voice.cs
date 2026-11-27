@@ -79,6 +79,14 @@ namespace DuskLauncher
             }
             return v;
         }
+        // the whole file, opened with ReadWrite | Delete sharing and closed at once: the game's .tmp + rename save never
+        // fails because the launcher is reading (voice session 2026-11-27)
+        public static string ReadAllShared(string f)
+        {
+            using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var r = new StreamReader(fs, Encoding.UTF8)) return r.ReadToEnd();
+        }
+
         // the game may be writing it: read with full sharing
         static string[] ReadShared(string f)
         {
@@ -228,7 +236,7 @@ namespace DuskLauncher
             pkg = p; s = VoiceSettings.Load(p);
             var vf = VoiceSettings.FilePath(p);
             originalExisted = File.Exists(vf);
-            try { originalText = originalExisted ? File.ReadAllText(vf) : null; } catch { originalText = null; }
+            try { originalText = originalExisted ? VoiceSettings.ReadAllShared(vf) : null; } catch { originalText = null; }
             lastText = s.Saved ? s.Text() : null;
             Text = "Voice & Audio"; BackColor = Theme.Bg; ForeColor = Theme.Text; Font = Theme.Body;
             AutoScaleMode = AutoScaleMode.None;
@@ -368,7 +376,7 @@ namespace DuskLauncher
             var after = VoiceSettings.Load(pkg);
             if (after.MicVolume != 222 || after.Volume != 55 || after.Ptt != "F6") return "change after the game's rewrite lost the game's values";
             Restore();
-            var back = File.Exists(f) ? File.ReadAllText(f) : null;
+            var back = File.Exists(f) ? VoiceSettings.ReadAllShared(f) : null;
             if (back != originalText) return "Undo did not restore the file";
             return null;
         }
