@@ -1,4 +1,4 @@
-// Program.cs - Duskbloods.exe: the GUI launcher (PROTOTYPE, 2026-11-27; not shipped).
+﻿// Program.cs - Duskbloods.exe: the GUI launcher (PROTOTYPE, 2026-11-27; not shipped).
 //   Duskbloods.exe                       the package folder = the exe's folder
 //   --folder <dir>                       another package folder
 //   --mock                               in-process stand-in server + a throw-away mock package (talks to nobody)
@@ -17,15 +17,15 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Signs in to the Duskbloods online beta, keeps the package up to date and starts the game.")]
 [assembly: AssemblyCompany("Duskbloods online beta")]
 [assembly: AssemblyCopyright("Duskbloods online beta")]
-[assembly: AssemblyVersion("0.1.2.0")]
-[assembly: AssemblyFileVersion("0.1.2.0")]
-[assembly: AssemblyInformationalVersion("0.1.2-prototype")]
+[assembly: AssemblyVersion("0.1.3.0")]
+[assembly: AssemblyFileVersion("0.1.3.0")]
+[assembly: AssemblyInformationalVersion("0.1.3-prototype")]
 
 namespace DuskLauncher
 {
     static class Program
     {
-        public const string Version = "0.1.2-prototype";
+        public const string Version = "0.1.3-prototype";
 
         // the starter keeps the package in game\ beside the top-level start files (Duskbloods.exe, READ ME FIRST.txt);
         // the old layout has the exe beside PLAY-BETA.cmd. A folder whose beta\ has the CA is the package.

@@ -346,7 +346,7 @@ namespace DuskLauncher
               File.ReadAllText(Path.Combine(top, "Duskbloods.exe.new")) == "new launcher" && !File.Exists(tp.P("Duskbloods.exe")) && !File.Exists(tp.P("Duskbloods.exe.new")));
             T("layout: game folder auto-found next to the top folder", Path.GetDirectoryName(tp.Folder) == top);
             SelfUpdate.ExePath = pkg.P(SelfUpdate.ExeName);
-            T("art: background embedded", Art.Source != null && Art.Compose(new System.Drawing.Size(900, 600), 104) != null);
+            T("art: background drawn in code, NO image resource in the exe", Art.Compose(new System.Drawing.Size(900, 600), 104) != null && typeof(Art).Assembly.GetManifestResourceNames().Length == 0);
 
             T("scrub replaces user + PC names", !LogPoller.Scrub("C:\\Users\\" + Environment.UserName + "\\x " + Environment.MachineName).Contains(Environment.MachineName));
         }
