@@ -46,6 +46,9 @@ namespace DuskLauncher
             }
             try { SelfUpdate.CleanupOld(); } catch { }
             if (o.Folder == null) o.Folder = o.Mock ? MockApi.MakeMockPackage(signedIn: true) : AppDomain.CurrentDomain.BaseDirectory;
+            // the starter zip keeps the package in game\ beside the top-level start file: Duskbloods.exe may sit there too
+            if (!o.Mock && !File.Exists(Path.Combine(o.Folder, "beta", "beta_ca.pem")) && File.Exists(Path.Combine(o.Folder, "game", "beta", "beta_ca.pem")))
+                o.Folder = Path.Combine(o.Folder, "game");
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             // one launcher per package folder
