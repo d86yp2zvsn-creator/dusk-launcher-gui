@@ -37,7 +37,7 @@ namespace DuskLauncher
                 {
                     var name = Path.GetFileName(f);
                     if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || name.Equals("qt.conf", StringComparison.OrdinalIgnoreCase)
-                        || name.Equals("nx2_switches.txt", StringComparison.OrdinalIgnoreCase) || name.Equals(Pkg.LauncherExe, StringComparison.OrdinalIgnoreCase))
+                        || name.Equals("nx2_switches.txt", StringComparison.OrdinalIgnoreCase) )
                         items.Add(name);
                 }
                 var plugins = pkg.P("plugins");

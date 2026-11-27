@@ -137,8 +137,26 @@ namespace DuskLauncher
             T("no pass in the temp folder", !Directory.GetFiles(Path.GetTempPath(), "dusk_env_*.cmd").Any());
         }
 
+        // DuskSelftest.exe startplan <root> <join> [client] <out.json>: GameStart.Prepare only (no process started); the
+        // parity test (tests\start_parity.py) compares this with the original play_two_zerotier.py
+        static int StartPlan(string root, string join, string client, string outFile)
+        {
+            var plan = GameStart.Prepare(root, client, join, Environment.GetEnvironmentVariables(), DateTime.Now);
+            var o = new Dictionary<string, object> { { "error", plan.Error } };
+            if (plan.Error == null)
+            {
+                o["argv"] = new object[] { plan.Exe, "-g", plan.Args.Substring(3).Trim('"') };
+                o["cwd"] = plan.Cwd; o["run"] = plan.Run; o["env"] = plan.Env;
+                o["stdout"] = plan.ConsoleLog;
+            }
+            File.WriteAllText(outFile, J.Write(o));
+            return plan.Error == null ? 0 : 1;
+        }
+
         public static int Run(string[] args = null)
         {
+            if (args != null && args.Length >= 4 && args[0] == "startplan")
+                return StartPlan(args[1], args[2], args.Length == 5 ? args[3] : null, args[args.Length - 1]);
             if (args != null && args.Length == 2 && args[0] == "parity")
             {
                 try { Parity(args[1]); } catch (Exception e) { fails++; Console.WriteLine("FAIL " + e); }
@@ -320,9 +338,9 @@ namespace DuskLauncher
             File.WriteAllText(pkg.P("v42", "qt.conf"), "own conf");
             Directory.CreateDirectory(pkg.P("user", "config")); File.WriteAllText(pkg.P("user", "config", "qt-config.ini"), "cfg");
             T("client prep: prepare ok", ClientPrep.Prepare(pkg, "v42"));
-            T("client prep: dll + plugin + launcher linked, channel's own qt.conf kept",
+            T("client prep: dll + plugin linked, the PyInstaller launcher NOT linked any more, channel's own qt.conf kept",
               File.ReadAllText(pkg.P("v42", "some.dll")) == "dll" && File.Exists(pkg.P("v42", "plugins", "platforms", "q.dll"))
-              && File.Exists(pkg.P("v42", Pkg.LauncherExe)) && File.ReadAllText(pkg.P("v42", "qt.conf")) == "own conf");
+              && !File.Exists(pkg.P("v42", Pkg.LauncherExe)) && File.ReadAllText(pkg.P("v42", "qt.conf")) == "own conf");
             T("client prep: backup made once", File.ReadAllText(pkg.P("user", "beta", "backup_before_v42", "config", "qt-config.ini")) == "cfg");
             T("client prep: v42\\user is a junction to user\\", ClientPrep.IsJunction(pkg.P("v42", "user")) && File.Exists(pkg.P("v42", "user", "beta", "pass.txt")));
             File.WriteAllText(pkg.P("user", "config", "qt-config.ini"), "cfg2");

@@ -63,7 +63,7 @@ namespace DuskLauncher
         }
         public Check Game() { return GameFolder != null ? Check.Good() : new Check { Problem = "Your game folder is not set.", Fix = "Choose \"THE DUSKBLOODS NETWORK TEST VER\" (the folder that holds base\\exefs\\main)." }; }
         public static bool EmulatorRunning() { return Process.GetProcessesByName("eglantine-netpatch").Length > 0; }
-        public Check Package() { return File.Exists(pkg.P(Pkg.LauncherExe)) ? Check.Good() : new Check { Problem = "The game files are not downloaded yet.", Fix = "Sign in: the download starts by itself (about 300 MB)." }; }
+        public Check Package() { return File.Exists(pkg.P(Pkg.EmulatorExe)) ? Check.Good() : new Check { Problem = "The game files are not downloaded yet.", Fix = "Sign in: the download starts by itself (about 300 MB)." }; }
 
         // ---- the steps between the checks and the start (all idempotent; nothing of the player's is overwritten) ----
         public void PrepareFolders(string game)
@@ -293,9 +293,11 @@ namespace DuskLauncher
         // ---- the start: the PyInstaller launcher with --two-instances --join <server>, environment as above ----
         public Process Start(Dictionary<string, string> env, string server, string client)
         {
-            var dir = client == null ? pkg.Folder : pkg.P(client);
-            var psi = new ProcessStartInfo(Path.Combine(dir, Pkg.LauncherExe), "--two-instances --join " + server)
-            { UseShellExecute = false, WorkingDirectory = dir };
+            // 0.3.0: no PyInstaller launcher any more (Defender: Bearfoos.B!ml) - this exe starts the game itself
+            // (GameStart, the same steps), as a child process exactly like PLAY-BETA.cmd calls it
+            var self = Process.GetCurrentProcess().MainModule.FileName;
+            var args = "--start-game --join " + server + " --root \"" + pkg.Folder + "\"" + (client == null ? "" : " --client " + client);
+            var psi = new ProcessStartInfo(self, args) { UseShellExecute = false, WorkingDirectory = pkg.Folder };
             foreach (var kv in env) { if (kv.Value == null) psi.EnvironmentVariables.Remove(kv.Key); else psi.EnvironmentVariables[kv.Key] = kv.Value; }
             return Process.Start(psi);
         }

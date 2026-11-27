@@ -419,7 +419,7 @@ namespace DuskLauncher
             if (opt.DryRun)
             {
                 // the PROTOTYPE: show what would start; nothing is changed, nothing is started
-                var lines = new List<string> { "WOULD START (--simulate, nothing was started):", "  " + (client == null ? "" : client + "\\") + Pkg.LauncherExe + " --two-instances --join <front door>", "  version: " + clientLabel + ", settings from: " + envSource + ", join " + (joinServer == server ? "front door" : "SERVER from local.cmd") + ", voice: " + (voice.Saved ? voice.Summary() : "game defaults"), "  environment:" };
+                var lines = new List<string> { "WOULD START (--simulate, nothing was started):", "  Duskbloods.exe --start-game --join <front door>" + (client == null ? "" : " --client " + client), "  version: " + clientLabel + ", settings from: " + envSource + ", join " + (joinServer == server ? "front door" : "SERVER from local.cmd") + ", voice: " + (voice.Saved ? voice.Summary() : "game defaults"), "  environment:" };
                 foreach (var kv in env.OrderBy(k => k.Key))
                     lines.Add("    " + kv.Key + " = " + (kv.Value == null ? "(removed)" : kv.Key == "EDEN_NX2_DUSK_TOKEN" ? "<your pass>" : kv.Key == "EDEN_NX2_DUSK_SHARE" ? System.Text.RegularExpressions.Regex.Replace(kv.Value, "^net://[^:/]*", "net://" + (badShare ? "<EMPTY!>" : "<address>")) : kv.Key == "DUSK_ZT_IP" ? "<this PC>" : kv.Key == "DUSK_GAME" ? @"<your game folder>\base\exefs\main" : kv.Value));
                 foreach (var l in lines) Log.Detail(l);

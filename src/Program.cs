@@ -18,15 +18,15 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Signs in to the Duskbloods online beta, keeps the package up to date and starts the game.")]
 [assembly: AssemblyCompany("Duskbloods online beta")]
 [assembly: AssemblyCopyright("Duskbloods online beta")]
-[assembly: AssemblyVersion("0.2.3.0")]
-[assembly: AssemblyFileVersion("0.2.3.0")]
-[assembly: AssemblyInformationalVersion("0.2.3")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
+[assembly: AssemblyInformationalVersion("0.3.0")]
 
 namespace DuskLauncher
 {
     static class Program
     {
-        public const string Version = "0.2.3";
+        public const string Version = "0.3.0";
 
         // the starter keeps the package in game\ beside the top-level start files (Duskbloods.exe, READ ME FIRST.txt);
         // the old layout has the exe beside PLAY-BETA.cmd. A folder whose beta\ has the CA is the package.
@@ -59,6 +59,12 @@ namespace DuskLauncher
         [STAThread]
         static int Main(string[] args)
         {
+            // the game start for PLAY-BETA.cmd and the launcher's own PLAY (replaces the PyInstaller launcher; no window)
+            if (args.Length > 0 && args[0] == "--start-game")
+            {
+                Application.EnableVisualStyles();
+                return GameStart.FromCommandLine(args);
+            }
             Dpi.ReadTestSwitches();   // before anything touches Theme (fonts)
             if (Path.GetFileNameWithoutExtension(Application.ExecutablePath).Equals("DuskSelftest", StringComparison.OrdinalIgnoreCase)) return SelfTest.Run(args);
             var o = new Options { Args = args };
