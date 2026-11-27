@@ -34,6 +34,18 @@ namespace DuskLauncher
 
         public static void Style(TextBox t) { t.BackColor = PanelHi; t.ForeColor = Text; t.BorderStyle = BorderStyle.FixedSingle; t.Font = Body; }
         public static void Style(ComboBox c) { c.BackColor = PanelHi; c.ForeColor = Text; c.FlatStyle = FlatStyle.Popup; c.Font = Body; c.DropDownStyle = ComboBoxStyle.DropDownList; }
+        // DropDownList combo boxes ignore BackColor with visual styles: draw the items ourselves
+        public static void DarkCombo(ComboBox c)
+        {
+            Style(c); c.DrawMode = DrawMode.OwnerDrawFixed; c.ItemHeight = 20;
+            c.DrawItem += (s, e) =>
+            {
+                if (e.Index < 0) return;
+                bool sel = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
+                using (var b = new SolidBrush(sel ? Blood : PanelHi)) e.Graphics.FillRectangle(b, e.Bounds);
+                TextRenderer.DrawText(e.Graphics, c.Items[e.Index].ToString(), Body, e.Bounds, c.Enabled ? Text : Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+            };
+        }
         public static Label Section(string t) { return new Label { Text = t.ToUpperInvariant(), ForeColor = GoldDim, Font = Heading, AutoSize = true }; }
         public static DuskButton SmallButton(string t) { return new DuskButton { Text = t, Kind = DuskButton.Style.Plain, Size = new Size(110, 28), Font = Small }; }
 

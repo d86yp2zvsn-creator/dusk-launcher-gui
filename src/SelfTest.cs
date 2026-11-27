@@ -31,8 +31,74 @@ namespace DuskLauncher
             T("tls: a server under ANOTHER CA is refused (" + rb.Error + ")", rb.Status == 0);
         }
 
+        static bool ReadPreset(Pkg pkg, string localCmd)
+        {
+            File.WriteAllText(pkg.P("user", "beta", "local.cmd"), localCmd);
+            var d = new Launch(pkg).LocalCmd();
+            string a, b;
+            return d.TryGetValue("DUSK_LOBBY", out a) && a == "night7" && d.TryGetValue("DUSK_PARTY", out b) && b == "duo,fill";
+        }
+
+        // DuskSelftest.exe verify <package folder>: READ-ONLY check against the real front door with the package's own
+        // pass: /hello, /starter/manifest, /update/manifest (package channel + the v<n> channels in channels.txt).
+        // No check-in, no download, no file written. Prints no pass and no address (front doors by number only).
+        static void Verify(string folder)
+        {
+            var pkg = new Pkg(folder);
+            var api = new BetaHttps(pkg.CaPem);
+            var si = new Signin(pkg, api);
+            var doors = si.FrontDoors();
+            T("verify: package names " + doors.Count + " front door(s)", doors.Count > 0);
+            foreach (var d in doors) { api.Door = d; var h = api.Get("/hello"); Console.WriteLine("     " + d + ": /hello answer " + h.Status + (h.Status == 0 ? " (" + (h.Error ?? "").Split(':')[0] + ")" : "")); }
+            si.SelectFrontDoor();
+            T("verify: TLS to the beta server with the pinned CA (" + api.Door + ")", api.Get("/hello").Status == 200);
+            var sm = api.Post("/starter/manifest", new Dictionary<string, object>());
+            T("verify: starter manifest", sm.Ok);
+            if (sm.Ok)
+                foreach (var kv in J.Dict(sm.Json, "files") ?? new Dictionary<string, object>())
+                {
+                    var sha = J.Str(kv.Value as Dictionary<string, object>, "sha256");
+                    Console.WriteLine("     starter " + kv.Key + (Files.Sha256(pkg.P(kv.Key.Replace('/', '\\'))) == sha ? " = same" : " - differs (would update)"));
+                }
+            var pass = File.Exists(pkg.PassFile) ? File.ReadAllText(pkg.PassFile).Trim() : null;
+            T("verify: the package has a pass (not shown)", !string.IsNullOrEmpty(pass));
+            if (string.IsNullOrEmpty(pass)) return;
+            var chans = new List<Tuple<string, string>>();
+            var own = pkg.ReadLine1("beta", "channel.txt");
+            if (!string.IsNullOrEmpty(own)) chans.Add(Tuple.Create(own, pkg.Folder));
+            var chf = pkg.P("user", "beta", "channels.txt");
+            if (File.Exists(chf))
+                foreach (var c in File.ReadAllLines(chf).Select(x => x.Trim().ToLowerInvariant()).Distinct())
+                    if (System.Text.RegularExpressions.Regex.IsMatch(c, "^v[0-9]{1,4}$")) chans.Add(Tuple.Create(c, pkg.P(c)));
+            foreach (var ch in chans)
+            {
+                var m = api.Post("/update/manifest", new Dictionary<string, object> { { "pass", pass }, { "channel", ch.Item1 } });
+                T("verify: update manifest of channel " + ch.Item1 + " (answer " + m.Status + ")", m.Ok);
+                if (!m.Ok) continue;
+                int same = 0, differ = 0, unsafeRel = 0; long bytes = 0; var names = new List<string>();
+                foreach (var kv in J.Dict(m.Json, "files") ?? new Dictionary<string, object>())
+                {
+                    if (!Files.SafeRel(kv.Key)) { unsafeRel++; continue; }
+                    var meta = kv.Value as Dictionary<string, object>;
+                    var local = Path.Combine(ch.Item2, kv.Key.Replace('/', '\\'));
+                    if (ch.Item2 == pkg.Folder && kv.Key == "PLAY-BETA.cmd" && File.Exists(local + ".new")) local += ".new";
+                    if (Files.Sha256(local) == J.Str(meta, "sha256")) same++; else { differ++; bytes += J.Long(meta, "size"); if (names.Count < 12) names.Add(kv.Key); }
+                }
+                Console.WriteLine(string.Format("     {0}: {1} file(s) up to date, {2} would update ({3:0.0} MB){4}; {5} removed listed; {6} refused path(s)",
+                    ch.Item1, same, differ, bytes / 1048576.0, names.Count > 0 ? ": " + string.Join(", ", names) : "", J.List(m.Json, "removed").Count, unsafeRel));
+            }
+            var la = new Launch(pkg);
+            Console.WriteLine("     checks: package " + la.Package().Ok + ", game folder " + la.Game().Ok + ", keys " + la.Keys().Ok + ", path " + la.PathLength().Ok + ", test clients " + la.TestClients().Count + ", local.cmd plain " + la.LocalCmdIsPlain());
+        }
+
         public static int Run(string[] args = null)
         {
+            if (args != null && args.Length == 2 && args[0] == "verify")
+            {
+                try { Verify(args[1]); } catch (Exception e) { fails++; Console.WriteLine("FAIL " + e.GetType().Name); }
+                Console.WriteLine(passes + " passed, " + fails + " failed");
+                return fails == 0 ? 0 : 1;
+            }
             if (args != null && args.Length == 4 && args[0] == "tls")
             {
                 try { Tls(args[1], args[2], int.Parse(args[3])); } catch (Exception e) { fails++; Console.WriteLine("FAIL " + e); }
@@ -74,10 +140,16 @@ namespace DuskLauncher
             // party code: lobby-only request; without it the check-in fallback (only allowed with no game running)
             int checkins = api.Calls.Count(c => c == "POST /checkin");
             var lr = si.SetLobby("NIGHT7");
-            T("party: /lobby supported + joined", lr.Supported && lr.Ok && lr.Lobby == "NIGHT7" && api.Lobby == "NIGHT7");
+            T("party: /lobby supported + joined", lr.Supported && lr.State.Error == null && lr.State.Code == "NIGHT7" && api.Lobby == "NIGHT7");
+            T("party: party block read (leader, fill)", lr.State.HasParties && lr.State.YouLead && lr.State.Leader == "nightwalker" && lr.State.Fill == "closed" && lr.State.Members == 3);
+            var sp = new ServerParty(si);
+            var ch = sp.Choose("NIGHT7", "duo", "fill", true);
+            T("party: leader choice sent as party {mode, fill}", ch.Error == null && ch.Mode == "duo" && ch.Fill == "fill" && J.Str(api.LastPartyChoice, "mode") == "duo");
+            T("party: leave", sp.Leave(true).Code == "" && api.Lobby == "");
             T("party: /lobby sends no check-in (console ticket untouched)", api.Calls.Count(c => c == "POST /checkin") == checkins);
             api.LobbyEndpoint = false;
             T("party: a server without /lobby is detected", !si.SetLobby("NIGHT7").Supported);
+            T("party: no /lobby + game running -> refused, no check-in", sp.Join("NIGHT7", true).Error != null && api.Calls.Count(c => c == "POST /checkin") == checkins);
             File.Delete(pkg.P("user", "beta", "relay.txt"));
             var ck2 = si.Checkin("NIGHT7", pickRelay: false);
             T("party: check-in fallback sets the party, no relay re-pick", ck2.Ok && ck2.Lobby == "NIGHT7" && !File.Exists(pkg.P("user", "beta", "relay.txt")));
@@ -148,6 +220,50 @@ namespace DuskLauncher
             T("save name written + MD5 fixed + backup kept", Encoding.Unicode.GetString(after, 0x2271c, 22) == "nightwalker" && md5ok && Directory.GetFiles(pkg.P("user", "beta", "save_backup")).Length == 1);
             after[100] ^= 1; File.WriteAllBytes(sf, after); SaveName.Apply(pkg);
             T("save with a wrong checksum left alone", File.ReadAllBytes(sf)[100] == after[100] && Directory.GetFiles(pkg.P("user", "beta", "save_backup")).Length == 1);
+
+            // test client set-up (port of client_prepare.ps1): hard links, one backup, junction to user\
+            File.WriteAllText(pkg.P("some.dll"), "dll"); File.WriteAllText(pkg.P("qt.conf"), "conf");
+            Directory.CreateDirectory(pkg.P("plugins", "platforms")); File.WriteAllText(pkg.P("plugins", "platforms", "q.dll"), "q");
+            File.WriteAllText(pkg.P("v42", "channel_files.txt"), Pkg.EmulatorExe + "\r\nqt.conf\r\n");
+            File.WriteAllText(pkg.P("v42", "qt.conf"), "own conf");
+            Directory.CreateDirectory(pkg.P("user", "config")); File.WriteAllText(pkg.P("user", "config", "qt-config.ini"), "cfg");
+            T("client prep: prepare ok", ClientPrep.Prepare(pkg, "v42"));
+            T("client prep: dll + plugin + launcher linked, channel's own qt.conf kept",
+              File.ReadAllText(pkg.P("v42", "some.dll")) == "dll" && File.Exists(pkg.P("v42", "plugins", "platforms", "q.dll"))
+              && File.Exists(pkg.P("v42", Pkg.LauncherExe)) && File.ReadAllText(pkg.P("v42", "qt.conf")) == "own conf");
+            T("client prep: backup made once", File.ReadAllText(pkg.P("user", "beta", "backup_before_v42", "config", "qt-config.ini")) == "cfg");
+            T("client prep: v42\\user is a junction to user\\", ClientPrep.IsJunction(pkg.P("v42", "user")) && File.Exists(pkg.P("v42", "user", "beta", "pass.txt")));
+            File.WriteAllText(pkg.P("user", "config", "qt-config.ini"), "cfg2");
+            T("client prep: second prepare ok, backup not redone", ClientPrep.Prepare(pkg, "v42") && File.ReadAllText(pkg.P("user", "beta", "backup_before_v42", "config", "qt-config.ini")) == "cfg");
+            T("client prep: cleanup removes only the link", ClientPrep.Cleanup(pkg, "v42") && !Directory.Exists(pkg.P("v42", "user")) && File.Exists(pkg.PassFile) && File.Exists(pkg.P("user", "config", "qt-config.ini")));
+            T("client prep: bad client name refused", !ClientPrep.Prepare(pkg, "..\\x") && !ClientPrep.Prepare(pkg, "v99"));
+
+            // log upload opt-in (port of log_upload.ps1): only with user\beta\log_upload_on.txt
+            T("log upload: off by default", !LogPoller.SessionUploadWanted(pkg));
+            File.WriteAllText(pkg.P("user", "beta", "log_upload_on.txt"), "");
+            T("log upload: on with the opt-in file", LogPoller.SessionUploadWanted(pkg));
+            File.WriteAllText(pkg.P("user", "beta", "no_log_upload.txt"), "");
+            T("log upload: no_log_upload.txt wins", !LogPoller.SessionUploadWanted(pkg));
+            File.Delete(pkg.P("user", "beta", "no_log_upload.txt"));
+            Directory.CreateDirectory(pkg.P("user", "log"));
+            File.WriteAllText(pkg.P("user", "log", "eden_log.txt"), "log of C:\\Users\\" + Environment.UserName + "\\x on " + Environment.MachineName);
+            Directory.CreateDirectory(pkg.P("user", "duskbloods_test", "runs", "20261127_010000-zt"));
+            File.WriteAllText(pkg.P("user", "duskbloods_test", "runs", "20261127_010000-zt", "server.log"), "run log");
+            var lp = new LogPoller(pkg, api, "mock-pass-0000");
+            T("log upload: session log + run sent as eden / run", lp.UploadSession() && api.Uploads.Any(u => u.StartsWith("eden eden_log.txt.gz")) && api.Uploads.Any(u => u.StartsWith("run run.zip")));
+            // a local.cmd with call / if lines (as the owner's): run through cmd.exe, CLIENT set like PLAY-BETA.cmd
+            File.WriteAllText(pkg.P("v42", "client_env.cmd"), "set \"EDEN_NX2_DUSK_SMOOTH=7\"\r\n");
+            File.WriteAllText(pkg.P("user", "beta", "local.cmd"), "@rem mine\r\nset \"EDEN_NX2_DUSK_PLAYERS=1\"\r\nset \"EDEN_NX2_DUSK_ECHO_LOG=\"\r\nset PATH=C:\\evil\r\n" +
+                "if defined CLIENT if exist \"%~dp0..\\..\\%CLIENT%\\client_env.cmd\" call \"%~dp0..\\..\\%CLIENT%\\client_env.cmd\"\r\n");
+            File.WriteAllText(pkg.P("beta", "logging.txt"), "light");
+            T("local.cmd with call / if lines is not read as plain", !la.LocalCmdIsPlain());
+            var env2 = la.BuildEnv(la.GameFolder, "192.0.2.1", "mock-pass-0000", "nightwalker", "192.0.2.10", "v42");
+            T("local.cmd via cmd.exe: set, unset, client_env.cmd applied; PATH not taken",
+              env2["EDEN_NX2_DUSK_PLAYERS"] == "1" && env2["EDEN_NX2_DUSK_ECHO_LOG"] == null && J.Str(env2.ToDictionary(k => k.Key, k => (object)k.Value), "EDEN_NX2_DUSK_SMOOTH") == "7"
+              && !(env2.ContainsKey("PATH") && env2["PATH"] == "C:\\evil"));
+            var env3 = la.BuildEnv(la.GameFolder, "192.0.2.1", "mock-pass-0000", "nightwalker", "192.0.2.10", null);
+            T("local.cmd via cmd.exe: client_env.cmd only for that client", !env3.ContainsKey("EDEN_NX2_DUSK_SMOOTH"));
+            T("DUSK_LOBBY / DUSK_PARTY presets readable from local.cmd", ReadPreset(pkg, "set \"DUSK_LOBBY=night7\"\r\nset \"DUSK_PARTY=duo,fill\"\r\n"));
 
             T("scrub replaces user + PC names", !LogPoller.Scrub("C:\\Users\\" + Environment.UserName + "\\x " + Environment.MachineName).Contains(Environment.MachineName));
         }

@@ -5,7 +5,7 @@
 has the runtime). The plan and the decision for the owner: `plans\gui_launcher_PLAN.md` in the workspace.
 
 - Build: `build.cmd` (Roslyn csc of VS Build Tools 2022; no .NET SDK, no NuGet) -> `out\Duskbloods.exe`, `out\DuskSelftest.exe`.
-- Offline checks: `out\DuskSelftest.exe` (38 checks: party code, manifest path rules, update / .new swap / removals, check-in files,
+- Offline checks: `out\DuskSelftest.exe` (57 checks: party code + leader choice, client set-up (junction), log upload opt-in, local.cmd via cmd.exe, manifest path rules, update / .new swap / removals, check-in files,
   pass file permissions, env = PLAY-BETA.cmd, local.cmd, test clients, save name port). TLS check against a local test
   server: `out\DuskSelftest.exe tls <ca.pem> <other-ca.pem> <port>`.
 - Look at it without a server: `out\Duskbloods.exe --mock` (in-process stand-in server, throw-away mock package in %TEMP%;

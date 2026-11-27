@@ -16,6 +16,19 @@ namespace DuskLauncher
         public List<string> Calls = new List<string>();
         public string Lobby;
         public bool LobbyEndpoint = true;   // false = a server without the proposed POST /lobby
+        public bool Parties = true;         // the party session's "party" reply block (DUSK_PARTIES=1 on the server)
+        public string PartyMode, PartyFill = "closed";
+        public Dictionary<string, object> LastPartyChoice;
+        public List<string> Uploads = new List<string>();
+
+        void AddParty(Dictionary<string, object> rep, Dictionary<string, object> body)
+        {
+            var choice = J.Get(body, "party") as Dictionary<string, object>;
+            LastPartyChoice = choice;
+            if (choice != null) { var m = J.Str(choice, "mode"); PartyMode = string.IsNullOrEmpty(m) ? null : m; var f = J.Str(choice, "fill"); if (!string.IsNullOrEmpty(f)) PartyFill = f; }
+            if (!Parties || !Signin.ValidLobby(Lobby)) return;
+            rep["party"] = new Dictionary<string, object> { { "leader", "nightwalker" }, { "you_lead", true }, { "mode", PartyMode }, { "fill", PartyFill }, { "members", 3 } };
+        }
         public MockApi(Pkg p) { pkg = p; }
 
         static string Sha(byte[] b) { using (var h = System.Security.Cryptography.SHA256.Create()) return BitConverter.ToString(h.ComputeHash(b)).Replace("-", "").ToLowerInvariant(); }
@@ -41,11 +54,14 @@ namespace DuskLauncher
                             new Dictionary<string, object> { { "name", "frankfurt" }, { "address", "192.0.2.2" }, { "port", 27030 }, { "server_id", "str:mock-b" } } } },
                         { "notice", "Server update 21:00 UTC: trespassers return after a phase change - try it now." } };
                     rep["lobby"] = Signin.ValidLobby(Lobby) ? Lobby : null;
+                    AddParty(rep, body);
                     return R(200, rep);
                 case "/lobby":
                     if (!LobbyEndpoint) return R(404, null);
                     Lobby = Convert.ToString(body["lobby"]);
-                    return R(200, new Dictionary<string, object> { { "ok", true }, { "lobby", Signin.ValidLobby(Lobby) ? Lobby : "" } });
+                    var lr = new Dictionary<string, object> { { "ok", true }, { "lobby", Signin.ValidLobby(Lobby) ? Lobby : "" } };
+                    AddParty(lr, body);
+                    return R(200, lr);
                 case "/update/manifest":
                     var files = new Dictionary<string, object>();
                     foreach (var kv in ChannelFiles) files[kv.Key] = new Dictionary<string, object> { { "sha256", Sha(kv.Value) }, { "size", kv.Value.Length } };
@@ -64,7 +80,7 @@ namespace DuskLauncher
             return 200;
         }
 
-        public int Upload(string path, Dictionary<string, string> headers, string file, int maxSeconds) { Calls.Add("UP " + path); return 200; }
+        public int Upload(string path, Dictionary<string, string> headers, string file, int maxSeconds) { Calls.Add("UP " + path); Uploads.Add(headers["X-Dusk-Kind"] + " " + Path.GetFileName(file) + " " + new FileInfo(file).Length); return 200; }
 
         // a throw-away package folder with dummy files (no game data, no keys, no exe that runs anything)
         public static string MakeMockPackage(bool signedIn)

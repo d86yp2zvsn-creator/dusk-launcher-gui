@@ -28,7 +28,7 @@ namespace DuskLauncher
         Signin signin; Updater updater; Launch launch;
         readonly PartyPanel party = new PartyPanel();
         CheckinResult last;
-        volatile bool busy, partyBusy, gameRunning;
+        volatile bool busy, gameRunning;
 
         readonly Banner banner = new Banner();
         readonly Panel welcome = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
@@ -94,8 +94,8 @@ namespace DuskLauncher
             var l0 = Theme.Section("Version"); l0.Location = new Point(28, 18);
             var l1 = Theme.Section("Party with friends"); l1.Location = new Point(28, 108);
             party.Location = new Point(28, 134);
-            party.JoinRequested += c => SetParty(c);
-            party.LeaveRequested += () => SetParty("");
+            party.GameRunning = () => gameRunning;
+            party.Changed += st => { if (last != null) { last.Lobby = st.Code; ShowNews(); } };
             Theme.Style(version); version.DrawMode = DrawMode.OwnerDrawFixed; version.ItemHeight = 22;
             version.DrawItem += (s, e) =>
             {
@@ -120,39 +120,12 @@ namespace DuskLauncher
             ClientSize = new Size(ClientSize.Width, ClientSize.Height + (on ? detailsPanel.Height : -detailsPanel.Height));
         }
 
-        // ---- party code: any time before the player presses search in the game (also while it runs) ----
-        void SetParty(string code)
+        // a preset from the environment or user\beta\local.cmd (plain set "NAME=VALUE" lines), null = none
+        string Preset(string name)
         {
-            if (partyBusy || signin == null || signin.Pass == null) return;
-            partyBusy = true; party.Working(true);
-            Task.Run(() =>
-            {
-                string now = null, err = null;
-                try { ChangeParty(code, out now, out err); }
-                catch (Exception ex) { err = ex.Message; }
-                finally { partyBusy = false; var n = now; var e = err; Ui(() => { party.Working(false); party.Show(n, e); }); if (now != null && last != null) ShowNews(); }
-            });
-        }
-
-        // the party the server now has (null = unknown), or an error
-        void ChangeParty(string code, out string now, out string err)
-        {
-            now = null; err = null;
-            var r = signin.SetLobby(code);
-            if (r.Supported)
-            {
-                if (!r.Ok) { err = r.Error; return; }
-                now = r.Lobby; err = r.Error; if (last != null) { last.Lobby = now; last.LobbyError = r.Error; }
-                Log.Info(now == "" ? "Left the party: normal matchmaking." : "Joined party " + now + ".");
-                return;
-            }
-            // this server has no lobby-only request yet: a check-in also sets the party, but it replaces the console
-            // ticket the running emulator uses - so only while no game runs
-            if (gameRunning || Launch.EmulatorRunning()) { err = "This server cannot change the party while the game runs yet. Close the game, join, then press PLAY."; return; }
-            var c = signin.Checkin(code, pickRelay: false);
-            if (!c.Ok) { err = c.Error; return; }
-            last = c; now = c.Lobby ?? ""; err = c.LobbyError;
-            Log.Info(now == "" ? "Left the party: normal matchmaking." : "Joined party " + now + ".");
+            var v = Environment.GetEnvironmentVariable(name);
+            if (v != null) return v;
+            string lv; return launch != null && launch.LocalCmd().TryGetValue(name, out lv) ? (lv ?? "") : null;
         }
 
         void BuildWelcome()
@@ -185,7 +158,7 @@ namespace DuskLauncher
             {
                 news.Controls.Clear();
                 foreach (var it in items)
-                    news.Controls.Add(new Label { Text = "◆  " + it.Item1, ForeColor = it.Item2, AutoSize = false, Width = 288, Height = TextRenderer.MeasureText(it.Item1, Theme.Small, new Size(270, 400), TextFormatFlags.WordBreak).Height + 8, Font = Theme.Small });
+                    news.Controls.Add(new Label { Text = "\u25C6  " + it.Item1, ForeColor = it.Item2, AutoSize = false, Width = 288, Height = TextRenderer.MeasureText(it.Item1, Theme.Small, new Size(270, 400), TextFormatFlags.WordBreak).Height + 8, Font = Theme.Small });
             });
         }
 
@@ -204,7 +177,7 @@ namespace DuskLauncher
                 foreach (var r in rows)
                 {
                     var p = new Panel { Width = 292, Height = r.Item2.Ok ? 24 : 58, BackColor = Theme.Panel, Margin = new Padding(0, 0, 0, 2) };
-                    p.Controls.Add(new Label { Text = (r.Item2.Ok ? "✔  " : "✖  ") + r.Item1, ForeColor = r.Item2.Ok ? Theme.Good : Theme.Bad, Font = Theme.BodyBold, AutoSize = true, Location = new Point(0, 2) });
+                    p.Controls.Add(new Label { Text = (r.Item2.Ok ? "\u2714  " : "\u2716  ") + r.Item1, ForeColor = r.Item2.Ok ? Theme.Good : Theme.Bad, Font = Theme.BodyBold, AutoSize = true, Location = new Point(0, 2) });
                     if (!r.Item2.Ok)
                     {
                         p.Controls.Add(new Label { Text = r.Item2.Fix, ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = false, Size = new Size(r.Item3 != null ? 190 : 290, 32), Location = new Point(18, 24) });
@@ -253,6 +226,7 @@ namespace DuskLauncher
                     api = new BetaHttps(pkg.CaPem);
                 }
                 signin = new Signin(pkg, api) { SkipPing = opt.Mock };
+                party.Backend = new ServerParty(signin) { CheckedIn = c => last = c };
                 updater = new Updater(pkg, api); launch = new Launch(pkg);
                 updater.Progress += (what, f) => Ui(() => { progress.Value = f; status.Text = what; });
                 Log.Info("Connecting to the beta server...");
@@ -268,8 +242,18 @@ namespace DuskLauncher
 
         void SignedIn()
         {
-            // opening the launcher = no party (as today: a start without a code leaves the lobby); join in the party box
-            last = signin.Checkin("");
+            // opening the launcher = no party (as a cmd start without a code), unless DUSK_LOBBY presets one
+            // (user\beta\local.cmd or the environment, as beta_signin.ps1); DUSK_PARTY = the leader's preset choice
+            var preset = Preset("DUSK_LOBBY");
+            string startLobby = "";
+            if (preset != null)
+            {
+                var v = preset.Trim().ToUpperInvariant();
+                if (Signin.ValidLobby(v)) { startLobby = v; Log.Info("Party code " + v + " (from DUSK_LOBBY)."); }
+                else if (v != "" && v != "-") Log.Info("DUSK_LOBBY is not 4-8 letters or digits - searching normally.");
+            }
+            party.PresetChoice = Preset("DUSK_PARTY");
+            last = signin.Checkin(startLobby);
             if (!last.Ok)
             {
                 Log.Info(last.Error);
@@ -278,13 +262,14 @@ namespace DuskLauncher
                 return;
             }
             banner.Right1 = last.Name; banner.Right2 = "Release " + pkg.Release; Ui(() => banner.Invalidate());
+            var ps = last.Party; Ui(() => { party.Code = ps.Code; party.Show(ps); });
             Log.Info(last.UpdateRequired != null ? "The beta now runs release " + last.UpdateRequired + ". Updating..." : "Signed in as " + last.Name + ".");
             var pass = signin.Pass;
             updater.UpdateChannel(pass);
             updater.UpdateExtraClients(pass, last.Channels);
             if (last.UpdateRequired != null)
             {
-                var again = signin.Checkin("");
+                var again = signin.Checkin(startLobby);
                 if (again.Ok && again.UpdateRequired == null) { last = again; Log.Info("Updated to release " + pkg.Release + "."); }
                 else Log.Info("The update to release " + last.UpdateRequired + " did not finish. Close the launcher and start it again (it retries).");
             }
@@ -305,7 +290,7 @@ namespace DuskLauncher
             if (last.UpdateRequired != null) n.Add(Tuple.Create("This package must update to release " + last.UpdateRequired + " before it can join matches.", Theme.Bad));
             n.Add(Tuple.Create("Signed in as " + last.Name + " - valid for " + last.Hours.ToString("0") + " hours from this internet connection.", Theme.Text));
             n.Add(Tuple.Create("Release " + pkg.Release + (launch.TestClients().Count > 0 ? "; test clients for your pass are in the Version list." : "."), Theme.Text));
-            if (!string.IsNullOrEmpty(last.Lobby)) n.Add(Tuple.Create("Party " + last.Lobby + ": press search in the game when everyone has joined.", Theme.Gold));
+            if (!string.IsNullOrEmpty(party.Current.Code)) n.Add(Tuple.Create("Party " + party.Current.Code + ": press search in the game when everyone has joined.", Theme.Gold));
             n.Add(Tuple.Create("While you play, the organiser can ask for a copy of your log; the game keeps running.", Theme.Muted));
             SetNews(n);
         }
@@ -357,22 +342,21 @@ namespace DuskLauncher
         {
             // a code typed in the party box but not joined yet: join it now (before the start, so the check-in fallback is safe)
             var typed = party.Code;
-            if (Signin.ValidLobby(typed) && typed != party.Current)
+            if (Signin.ValidLobby(typed) && typed != party.Current.Code)
             {
-                string now, err; ChangeParty(typed, out now, out err);
-                Ui(() => party.Show(now, err));
-                if (now == null) { Log.Info("Party: " + err); return; }
+                var st = party.RunNow(g => party.Backend.Join(typed, g));
+                if (st.Error != null) { Log.Info("Party: " + st.Error); return; }
             }
             if (last.UpdateRequired != null) { Log.Info("This package is not on the current release yet - start the launcher again to finish the update."); return; }
             if (Launch.EmulatorRunning()) { Log.Info("A Duskbloods emulator is already running. Close it first."); return; }
             var game = launch.GameFolder;
             var server = api.Door.Addr;
             var lan = opt.Mock ? "192.0.2.10" : Launch.LocalAddressTowards(server);
-            var env = launch.BuildEnv(game, server, signin.Pass, pkg.ReadLine1("user", "beta", "name.txt"), lan);
+            var env = launch.BuildEnv(game, server, signin.Pass, pkg.ReadLine1("user", "beta", "name.txt"), lan, client);
             if (opt.DryRun)
             {
                 // the PROTOTYPE: show what would start; nothing is changed, nothing is started
-                var lines = new List<string> { "WOULD START (prototype, nothing was started):", "  " + (client == null ? "" : client + "\\") + Pkg.LauncherExe + " --two-instances --join <front door>", "  version: " + clientLabel + ", party: " + (party.Current == "" ? "none" : party.Current), "  environment:" };
+                var lines = new List<string> { "WOULD START (prototype, nothing was started):", "  " + (client == null ? "" : client + "\\") + Pkg.LauncherExe + " --two-instances --join <front door>", "  version: " + clientLabel + ", party: " + (party.Current.Code == "" ? "none" : party.Current.Code), "  environment:" };
                 foreach (var kv in env.OrderBy(k => k.Key))
                     lines.Add("    " + kv.Key + " = " + (kv.Value == null ? "(removed)" : kv.Key == "EDEN_NX2_DUSK_TOKEN" ? "<your pass>" : kv.Key == "EDEN_NX2_DUSK_SHARE" ? "net://<relay>/..." : kv.Key == "DUSK_ZT_IP" ? "<this PC>" : kv.Key == "DUSK_GAME" ? @"<your game folder>\base\exefs\main" : kv.Value));
                 foreach (var l in lines) Log.Detail(l);
@@ -384,7 +368,7 @@ namespace DuskLauncher
             launch.SwapPki();
             try
             {
-                if (client != null && !launch.ClientPrepare(client, "prepare")) { Log.Info("Test client " + client + " could not be set up - starting the normal client instead."); client = null; }
+                if (client != null && !ClientPrep.Prepare(pkg, client)) { Log.Info("Test client " + client + " could not be set up - starting the normal client instead."); client = null; }
                 SaveName.Apply(pkg);
                 Log.Info("Playing as " + last.Name + ". In the game: go online and search for a match.");
                 gameRunning = true;
@@ -399,8 +383,13 @@ namespace DuskLauncher
                     p.WaitForExit();
                     stop.Cancel();
                 }
-                if (client != null) launch.ClientPrepare(client, "cleanup");
+                if (client != null) ClientPrep.Cleanup(pkg, client);
                 Log.Info("Game closed. Press PLAY to play again.");
+                if (LogPoller.SessionUploadWanted(pkg))
+                {
+                    var up = new LogPoller(pkg, api, signin.Pass);
+                    Task.Run(() => { if (up.UploadSession()) Log.Info("This session's log was sent to the organiser (you asked for that: user\\beta\\log_upload_on.txt)."); });
+                }
             }
             finally { launch.RestorePki(); }
         }
@@ -425,14 +414,14 @@ namespace DuskLauncher
             Directory.CreateDirectory(dir);
             Startup(); Application.DoEvents();
             Shot(Path.Combine(dir, "1_start_screen.png"));
-            party.Code = "NIGHT7"; string pn, pe; ChangeParty("NIGHT7", out pn, out pe); party.Show(pn, pe); ShowNews();
+            party.Code = "NIGHT7"; party.RunNow(g => party.Backend.Join("NIGHT7", g)); ShowNews();
             if (version.Items.Count > 1) version.SelectedIndex = 1;
             Application.DoEvents(); Shot(Path.Combine(dir, "2_party_and_test_client.png"));
             // the window while the game runs (simulated): version locked, party box still live
             gameRunning = true; play.Text = "PLAYING"; play.Enabled = false; version.Enabled = false; status.Text = "Playing as nightwalker. In the game: go online and search for a match.";
             Application.DoEvents(); Shot(Path.Combine(dir, "2b_while_playing.png"));
             gameRunning = false; play.Text = "PLAY"; version.Enabled = true; SetChecks();
-            ChangeParty("", out pn, out pe); party.Show(pn, pe); party.Code = ""; ShowNews(); version.SelectedIndex = 0;
+            party.RunNow(g => party.Backend.Leave(g)); party.Code = ""; ShowNews(); version.SelectedIndex = 0;
             OnPlayDrySync(); ShowDetails(true); Application.DoEvents(); Shot(Path.Combine(dir, "3_play_simulated_details.png"));
             ShowDetails(false);
             progress.Value = 0.42; status.Text = "Package: updating 3 file(s), 212.4 MB...  eglantine-netpatch.exe"; play.Enabled = false; Application.DoEvents();

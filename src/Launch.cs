@@ -117,7 +117,7 @@ namespace DuskLauncher
         }
 
         // ---- environment: the same variables, in the same order, as PLAY-BETA.cmd lines 133-202 ----
-        public Dictionary<string, string> BuildEnv(string game, string server, string pass, string name, string lanIp)
+        public Dictionary<string, string> BuildEnv(string game, string server, string pass, string name, string lanIp, string client = null)
         {
             var e = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             string hostPort = "27030", hostRoom = "lab";
@@ -148,7 +148,10 @@ namespace DuskLauncher
             e["EDEN_NX2_DUSK_POS_LOG"] = null;
             if (logMode == "off") { foreach (var k in new[] { "EDEN_NX2_DUSK_CHR_WATCH", "EDEN_NX2_DUSK_ECHO_LOG", "EDEN_NX2_DUSK_PC_PROBE", "EDEN_NX2_DUSK_FORGE_WATCH" }) e[k] = null; e["EDEN_NX2_DUSK_POS_LOG"] = "0"; }
             // the player's own settings (user\beta\local.cmd): plain `set "NAME=VALUE"` lines only
-            foreach (var kv in LocalCmd()) e[kv.Key] = kv.Value;
+            // local.cmd with only set / rem lines: read directly; anything else (call, if ...): run it through cmd.exe
+            // the way PLAY-BETA.cmd does (CLIENT = the chosen test client) and take what it changed
+            if (LocalCmdIsPlain()) foreach (var kv in LocalCmd()) e[kv.Key] = kv.Value;
+            else RunLocalCmd(e, client);
             return e;
         }
 
@@ -178,6 +181,56 @@ namespace DuskLauncher
             return d;
         }
 
+        public bool LocalCmdIsPlain()
+        {
+            var f = pkg.P("user", "beta", "local.cmd");
+            if (!File.Exists(f)) return true;
+            foreach (var line in File.ReadAllLines(f))
+            {
+                var t = line.Trim();
+                if (t.Length == 0 || t.StartsWith("::") || Regex.IsMatch(t, "^@?rem(\\s|$)", RegexOptions.IgnoreCase) || t.Equals("@echo off", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!Regex.IsMatch(t, "^set\\s+\"?[A-Za-z0-9_]+=[^\"%!]*\"?$", RegexOptions.IgnoreCase)) return false;
+            }
+            return true;
+        }
+
+        static readonly HashSet<string> NeverFromLocal = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "WINDIR", "CLIENT", "PROMPT", "TEMP", "TMP" };
+
+        // runs user\beta\local.cmd in cmd.exe with the environment built so far and applies the variables it changed
+        public void RunLocalCmd(Dictionary<string, string> e, string client)
+        {
+            var f = pkg.P("user", "beta", "local.cmd");
+            if (!File.Exists(f)) return;
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /s /c \"call \"" + f + "\" >nul 2>&1 & set\"")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, WorkingDirectory = pkg.Folder, StandardOutputEncoding = Encoding.Default };
+            foreach (var kv in e) { if (kv.Value == null) psi.EnvironmentVariables.Remove(kv.Key); else psi.EnvironmentVariables[kv.Key] = kv.Value; }
+            if (client != null) psi.EnvironmentVariables["CLIENT"] = client; else psi.EnvironmentVariables.Remove("CLIENT");
+            var before = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (System.Collections.DictionaryEntry kv in psi.EnvironmentVariables) before[(string)kv.Key] = (string)kv.Value;
+            var after = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            using (var p = Process.Start(psi))
+            {
+                var outText = p.StandardOutput.ReadToEnd();
+                if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } Log.Info("local.cmd did not finish - your own settings were not applied."); return; }
+                foreach (var line in outText.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int eq = line.IndexOf('='); if (eq <= 0) continue;
+                    after[line.Substring(0, eq)] = line.Substring(eq + 1);
+                }
+            }
+            if (!after.ContainsKey("COMSPEC") && !after.ContainsKey("SystemRoot")) { Log.Info("local.cmd could not be read - your own settings were not applied."); return; }
+            int n = 0;
+            foreach (var kv in after)
+            {
+                if (NeverFromLocal.Contains(kv.Key)) continue;
+                string old; if (before.TryGetValue(kv.Key, out old) && old == kv.Value) continue;
+                e[kv.Key] = kv.Value; n++;
+            }
+            foreach (var k in before.Keys) if (!after.ContainsKey(k) && !NeverFromLocal.Contains(k)) { e[k] = null; n++; }
+            Log.Detail("local.cmd (run through cmd.exe): " + n + " setting(s) applied.");
+        }
+
         public Dictionary<string, string> LocalCmd()
         {
             var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -205,17 +258,6 @@ namespace DuskLauncher
                 l.Add(Tuple.Create(cn, pkg.ReadLine1(cn, "label.txt") ?? (cn + " (test)")));
             }
             return l;
-        }
-
-        // phase 1: the hard-link / junction work of client_prepare.ps1 stays in that script (only when a test client is picked)
-        public bool ClientPrepare(string client, string mode)
-        {
-            var ps = pkg.P("beta", "client_prepare.ps1");
-            if (!File.Exists(ps)) return false;
-            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
-                "-NoProfile -ExecutionPolicy Bypass -File \"" + ps + "\" -Folder \"" + pkg.Folder + "\" -Mode " + mode + " -Client " + client)
-            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
-            using (var p = Process.Start(psi)) { Log.Detail(p.StandardOutput.ReadToEnd().Trim()); p.WaitForExit(); return p.ExitCode == 0; }
         }
 
         // ---- the start: the PyInstaller launcher with --two-instances --join <server>, environment as above ----

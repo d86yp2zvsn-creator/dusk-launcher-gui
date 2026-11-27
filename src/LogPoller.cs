@@ -43,7 +43,7 @@ namespace DuskLauncher
                     var id = J.Str(r.Json, "id");
                     if (r.Status == 200 && J.Bool(r.Json, "wanted") && id != null && id != lastId)
                     {
-                        if (SendLiveCopy() && api.Post("/logs/ack", new Dictionary<string, object> { { "pass", pass }, { "id", id } }, 20).Status == 200)
+                        if (SendCopy(true) && api.Post("/logs/ack", new Dictionary<string, object> { { "pass", pass }, { "id", id } }, 20).Status == 200)
                         { lastId = id; var h = Sent; if (h != null) h("The organiser asked for a copy of your log - sent (the game keeps running)."); }
                         else retryAt = DateTime.Now.AddMinutes(5);
                     }
@@ -76,15 +76,35 @@ namespace DuskLauncher
             }
         }
 
-        bool SendFile(string path, string kind)
+        // live copies: one try (the poller asks again later); session upload: one retry after 20 s unless refused (4xx)
+        bool SendFile(string path, string kind, bool retry)
         {
             var fi = new FileInfo(path);
             if (!fi.Exists || fi.Length == 0 || fi.Length > 50L << 20) return false;
             var h = new Dictionary<string, string> { { "X-Dusk-Pass", pass }, { "X-Dusk-Kind", kind }, { "Content-Type", "application/octet-stream" } };
-            return api.Upload("/logupload", h, path, 180) == 200;
+            for (int t = 0; t < (retry ? 2 : 1); t++)
+            {
+                int code = api.Upload("/logupload", h, path, 180);
+                if (code == 200) return true;
+                if (code >= 400 && code < 500) return false;
+                if (retry && t == 0) Thread.Sleep(20000);
+            }
+            return false;
         }
 
-        bool SendLiveCopy()
+        // after the game closed, ONLY when the player opted in (user\beta\log_upload_on.txt) - port of log_upload.ps1
+        public static bool SessionUploadWanted(Pkg pkg)
+        {
+            return File.Exists(pkg.P("user", "beta", "log_upload_on.txt")) && !File.Exists(pkg.P("user", "beta", "no_log_upload.txt"));
+        }
+        public bool UploadSession()
+        {
+            if (string.IsNullOrEmpty(pass)) return false;
+            Thread.Sleep(3000);                       // let the emulator finish writing its log
+            return SendCopy(false);
+        }
+
+        bool SendCopy(bool live)
         {
             var work = Path.Combine(Path.GetTempPath(), "dusk_live_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(work);
@@ -95,9 +115,9 @@ namespace DuskLauncher
                 if (File.Exists(log))
                 {
                     var bytes = Encoding.UTF8.GetBytes(Scrub(Encoding.UTF8.GetString(ReadShared(log))));
-                    var gz = Path.Combine(work, "eden_log_live.txt.gz");
+                    var gz = Path.Combine(work, live ? "eden_log_live.txt.gz" : "eden_log.txt.gz");
                     using (var fs = File.Create(gz)) using (var z = new GZipStream(fs, CompressionMode.Compress)) z.Write(bytes, 0, bytes.Length);
-                    if (SendFile(gz, "live")) sent = true;
+                    if (SendFile(gz, live ? "live" : "eden", !live)) sent = true;
                 }
                 var runs = pkg.P("user", "duskbloods_test", "runs");
                 var run = Directory.Exists(runs) ? new DirectoryInfo(runs).GetDirectories().OrderByDescending(d => d.LastWriteTime).FirstOrDefault() : null;
@@ -116,8 +136,8 @@ namespace DuskLauncher
                         }
                         catch { }
                     }
-                    var zip = Path.Combine(work, "run_live.zip");
-                    if (Directory.Exists(copy)) { ZipFile.CreateFromDirectory(copy, zip, CompressionLevel.Optimal, false); if (SendFile(zip, "liverun")) sent = true; }
+                    var zip = Path.Combine(work, live ? "run_live.zip" : "run.zip");
+                    if (Directory.Exists(copy)) { ZipFile.CreateFromDirectory(copy, zip, CompressionLevel.Optimal, false); if (SendFile(zip, live ? "liverun" : "run", !live)) sent = true; }
                 }
             }
             catch { }
