@@ -18,18 +18,24 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Signs in to the Duskbloods online beta, keeps the package up to date and starts the game.")]
 [assembly: AssemblyCompany("Duskbloods online beta")]
 [assembly: AssemblyCopyright("Duskbloods online beta")]
-[assembly: AssemblyVersion("0.2.0.0")]
-[assembly: AssemblyFileVersion("0.2.0.0")]
-[assembly: AssemblyInformationalVersion("0.2.0")]
+[assembly: AssemblyVersion("0.2.1.0")]
+[assembly: AssemblyFileVersion("0.2.1.0")]
+[assembly: AssemblyInformationalVersion("0.2.1")]
 
 namespace DuskLauncher
 {
     static class Program
     {
-        public const string Version = "0.2.0";
+        public const string Version = "0.2.1";
 
         // the starter keeps the package in game\ beside the top-level start files (Duskbloods.exe, READ ME FIRST.txt);
         // the old layout has the exe beside PLAY-BETA.cmd. A folder whose beta\ has the CA is the package.
+        public static bool IsPackage(string folder)
+        {
+            try { return !string.IsNullOrEmpty(folder) && File.Exists(Path.Combine(folder, "beta", "beta_ca.pem")); } catch { return false; }
+        }
+        const string RememberFile = "Duskbloods-folder.txt";   // beside the exe, when it does not sit in the beta folder
+
         public static string PackageFolder(string exeDir)
         {
             exeDir = Path.GetFullPath(exeDir).TrimEnd('\\');
@@ -39,9 +45,21 @@ namespace DuskLauncher
             return exeDir;
         }
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+        static void ShotOf(System.Windows.Forms.Form f, string file)
+        {
+            f.Refresh(); Application.DoEvents();
+            using (var b = new System.Drawing.Bitmap(f.Width, f.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            {
+                using (var g = System.Drawing.Graphics.FromImage(b)) { var hdc = g.GetHdc(); PrintWindow(f.Handle, hdc, 2); g.ReleaseHdc(hdc); }
+                b.Save(file, System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
+            Dpi.ReadTestSwitches();   // before anything touches Theme (fonts)
             if (Path.GetFileNameWithoutExtension(Application.ExecutablePath).Equals("DuskSelftest", StringComparison.OrdinalIgnoreCase)) return SelfTest.Run(args);
             var o = new Options { Args = args };
             string shotFile = null;
@@ -65,6 +83,24 @@ namespace DuskLauncher
             if (!o.Mock) o.Folder = PackageFolder(o.Folder);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            // the exe is not in a beta folder (e.g. in Documents): the remembered choice, else ask - never half-work
+            if (!o.Mock && !IsPackage(o.Folder))
+            {
+                var exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                string remembered = null;
+                try { var rf = Path.Combine(exeDir, RememberFile); if (File.Exists(rf)) remembered = PackageFolder(File.ReadAllText(rf).Trim()); } catch { }
+                if (IsPackage(remembered)) o.Folder = remembered;
+                else
+                {
+                    if (shotFile != null) { using (var ff = new FolderForm(exeDir)) { ff.Show(); Application.DoEvents(); ShotOf(ff, shotFile); } return 0; }
+                    using (var ff = new FolderForm(exeDir))
+                    {
+                        if (ff.ShowDialog() != DialogResult.OK || !IsPackage(ff.Chosen)) return 1;
+                        o.Folder = ff.Chosen;
+                        try { File.WriteAllText(Path.Combine(exeDir, RememberFile), ff.Chosen + "\r\n"); } catch { }
+                    }
+                }
+            }
             // one launcher per package folder
             var key = "Local\\dusk_launcher_" + new Pkg(o.Folder).Folder.ToLowerInvariant().GetHashCode().ToString("x8");
             using (var m = new Mutex(false, key))

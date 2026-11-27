@@ -37,7 +37,7 @@ namespace DuskLauncher
         readonly Banner banner = new Banner();
         readonly Panel welcome = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
         readonly Panel main = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
-        readonly Panel footer = new Panel { Dock = DockStyle.Bottom, Height = 92, BackColor = Color.Transparent };
+        readonly Panel footer = new Panel { Dock = DockStyle.Bottom, Size = new Size(900, 92), BackColor = Color.Transparent };   // design width BEFORE anchoring (else Right-anchored PLAY lands off-screen)
         readonly Panel detailsPanel = new Panel { Dock = DockStyle.Bottom, Height = 150, BackColor = Theme.Bg, Visible = false };
         readonly TextBox details = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
         readonly Label status = new Label { AutoSize = false, ForeColor = Theme.Muted, Font = Theme.Body };
@@ -56,8 +56,10 @@ namespace DuskLauncher
         public MainForm(Options o)
         {
             opt = o; pkg = new Pkg(o.Folder);
-            Text = "Duskbloods"; BackColor = Theme.Bg; ForeColor = Theme.Text; Font = Theme.Body;
-            ClientSize = new Size(900, 600); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
+            Text = "Duskbloods launcher " + Program.Version; BackColor = Theme.Bg; ForeColor = Theme.Text; Font = Theme.Body;
+            // designed at 96 DPI as 900x600; Dpi.Fit below scales it to the display, makes it resizable and fits it on screen
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size(900, 600); FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = true; StartPosition = FormStartPosition.CenterScreen;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             BuildFooter(); BuildMain(); BuildWelcome();
             Controls.Add(main); Controls.Add(welcome); Controls.Add(detailsPanel); Controls.Add(footer); Controls.Add(banner);
@@ -65,8 +67,12 @@ namespace DuskLauncher
             DoubleBuffered = true; BackgroundImageLayout = ImageLayout.None;
             Resize += (s, e) => SetArt(); SetArt();
             news.BackColor = checks.BackColor = Color.FromArgb(200, 18, 13, 15);
-            main.Paint += (s, e) => Art.Card(e.Graphics, new Rectangle(16, 8, 528, 340), 165);
-            welcome.Paint += (s, e) => Art.Card(e.Graphics, new Rectangle(170, 18, 580, 380), 190);
+            // content scrolls when the window is smaller than the layout (small screens / big scaling): nothing unreachable
+            main.AutoScroll = welcome.AutoScroll = true;
+            main.AutoScrollMargin = welcome.AutoScrollMargin = new Size(16, 16);
+            main.Paint += (s, e) => { var r = Dpi.R(16, 8, 528, 340); r.Offset(main.AutoScrollPosition); Art.Card(e.Graphics, r, 165); };
+            welcome.Paint += (s, e) => { var r = Dpi.R(170, 18, 580, 380); r.Offset(welcome.AutoScrollPosition); Art.Card(e.Graphics, r, 190); };
+            foreach (var pnl in new[] { main, welcome }) { var q = pnl; q.Scroll += (s, e) => q.Invalidate(true); q.MouseWheel += (s, e) => q.Invalidate(true); }
             welcome.Visible = false;
             Log.Line += (t, imp) => Ui(() =>
             {
@@ -78,6 +84,7 @@ namespace DuskLauncher
             var recheck = new System.Windows.Forms.Timer { Interval = 3000 };
             recheck.Tick += (s, e) => { if (!busy && launch != null && main.Visible && opt.ShotsDir == null) SetChecks(); };
             recheck.Start();
+            Dpi.Fit(this, new Size(600, 420));
             FormClosing += (s, e) => { if (busy && e.CloseReason == CloseReason.UserClosing && MessageBox.Show(this, "An update is running. Close anyway? (It is tried again next start.)", "Duskbloods", MessageBoxButtons.YesNo) == DialogResult.No) e.Cancel = true; };
         }
 
@@ -89,6 +96,8 @@ namespace DuskLauncher
             progress.SetBounds(28, 10, 600, 6);
             status.SetBounds(28, 22, 600, 22);
             play.Location = new Point(900 - 28 - 210, 14);
+            play.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            progress.Anchor = status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             play.Click += (s, e) => OnPlay();
             int x = 28;
             foreach (var l in new[] { Tuple.Create("Game folder", (Action)PickGame), Tuple.Create("Keys folder", (Action)(() => OpenFolder(pkg.P("user", "keys")))),
@@ -99,7 +108,7 @@ namespace DuskLauncher
                 footer.Controls.Add(b); x += TextRenderer.MeasureText(l.Item1, Theme.Small).Width + 18;
             }
             footer.Controls.Add(progress); footer.Controls.Add(status); footer.Controls.Add(play);
-            Theme.Style(details); details.Font = new Font("Consolas", 8.5f); details.BackColor = Theme.Panel; details.ForeColor = Theme.Muted;
+            Theme.Style(details); details.Font = new Font("Consolas", Dpi.Pt(8.5f)); details.BackColor = Theme.Panel; details.ForeColor = Theme.Muted;
             detailsPanel.Padding = new Padding(28, 0, 28, 0); detailsPanel.Controls.Add(details);
         }
 
@@ -113,7 +122,7 @@ namespace DuskLauncher
             voiceBtn.Click += (s, e) => OpenVoice();
             var lobbyNote = new Label { Text = "Playing with friends? Lobbies and parties are joined in the game.", ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = true, BackColor = Color.Transparent, Location = new Point(28, 300) };
             version.SelectedIndexChanged += (s, e) => ShowVoice();
-            Theme.Style(version); version.DrawMode = DrawMode.OwnerDrawFixed; version.ItemHeight = 22;
+            Theme.Style(version); version.DrawMode = DrawMode.OwnerDrawFixed; version.ItemHeight = Dpi.I(22);
             version.DrawItem += (s, e) =>
             {
                 if (e.Index < 0) return;
@@ -142,7 +151,12 @@ namespace DuskLauncher
         {
             if (detailsPanel.Visible == on) return;
             detailsPanel.Visible = on;
-            ClientSize = new Size(ClientSize.Width, ClientSize.Height + (on ? detailsPanel.Height : -detailsPanel.Height));
+            if (WindowState != FormWindowState.Normal) return;
+            // grow / shrink by the details height, never past the bottom of the screen (the content scrolls instead)
+            var wa = Dpi.WorkArea(this);
+            int h = Height + (on ? detailsPanel.Height : -detailsPanel.Height);
+            h = Math.Max(MinimumSize.Height, Math.Min(h, wa.Bottom - Top));
+            Height = h;
         }
 
         // ---- Voice & Audio ----
@@ -178,9 +192,9 @@ namespace DuskLauncher
             int y = 34;
             var h = new Label { Text = "Welcome, Bloodsworn.", Font = Theme.Big, ForeColor = Theme.Gold, AutoSize = true, Location = new Point(190, y) };
             var t = new Label { Text = "Type the invite code you were given (for example DUSK-ABCD-EFGH-JKMN).", AutoSize = true, ForeColor = Theme.Text, Location = new Point(190, y + 44) };
-            Theme.Style(code); code.Font = new Font("Consolas", 14f); code.CharacterCasing = CharacterCasing.Upper; code.Location = new Point(190, y + 76);
+            Theme.Style(code); code.Font = new Font("Consolas", Dpi.Pt(14f)); code.CharacterCasing = CharacterCasing.Upper; code.Location = new Point(190, y + 76);
             unameLbl.Location = new Point(190, y + 122);
-            Theme.Style(uname); uname.Font = new Font("Consolas", 13f); uname.CharacterCasing = CharacterCasing.Lower; uname.Location = new Point(190, y + 144);
+            Theme.Style(uname); uname.Font = new Font("Consolas", Dpi.Pt(13f)); uname.CharacterCasing = CharacterCasing.Lower; uname.Location = new Point(190, y + 144);
             welcomeErr.Location = new Point(190, y + 188);
             redeem.Location = new Point(190, y + 232);
             redeem.Click += (s, e) => OnRedeem();
@@ -203,7 +217,7 @@ namespace DuskLauncher
             {
                 news.Controls.Clear();
                 foreach (var it in items)
-                    news.Controls.Add(new Label { Text = "\u25C6  " + it.Item1, BackColor = Color.Transparent, ForeColor = it.Item2, AutoSize = false, Width = 288, Height = TextRenderer.MeasureText(it.Item1, Theme.Small, new Size(270, 400), TextFormatFlags.WordBreak).Height + 8, Font = Theme.Small });
+                    news.Controls.Add(new Label { Text = "\u25C6  " + it.Item1, BackColor = Color.Transparent, ForeColor = it.Item2, AutoSize = false, Width = Dpi.I(288), Height = TextRenderer.MeasureText("\u25C6  " + it.Item1, Theme.Small, new Size(Dpi.I(282), 2000), TextFormatFlags.WordBreak).Height + Dpi.I(8), Font = Theme.Small });
             });
         }
 
@@ -226,12 +240,12 @@ namespace DuskLauncher
                 checks.Controls.Clear();
                 foreach (var r in rows)
                 {
-                    var p = new Panel { Width = 292, Height = r.Item2.Ok ? 24 : 58, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 2) };
-                    p.Controls.Add(new Label { Text = (r.Item2.Ok ? "\u2714  " : "\u2716  ") + r.Item1, ForeColor = r.Item2.Ok ? Theme.Good : Theme.Bad, Font = Theme.BodyBold, AutoSize = true, Location = new Point(0, 2) });
+                    var p = new Panel { Width = Dpi.I(292), Height = Dpi.I(r.Item2.Ok ? 24 : 58), BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 2) };
+                    p.Controls.Add(new Label { Text = (r.Item2.Ok ? "\u2714  " : "\u2716  ") + r.Item1, ForeColor = r.Item2.Ok ? Theme.Good : Theme.Bad, Font = Theme.BodyBold, AutoSize = true, Location = new Point(0, Dpi.I(2)) });
                     if (!r.Item2.Ok)
                     {
-                        p.Controls.Add(new Label { Text = r.Item2.Fix, ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = false, Size = new Size(r.Item3 != null ? 190 : 290, 32), Location = new Point(18, 24) });
-                        if (r.Item3 != null) { var b = Theme.SmallButton(r.Item4); b.Size = new Size(88, 26); b.Location = new Point(204, 26); var a = r.Item3; b.Click += (s, e) => a(); p.Controls.Add(b); }
+                        p.Controls.Add(new Label { Text = r.Item2.Fix, ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = false, Size = Dpi.Sz(r.Item3 != null ? 190 : 290, 32), Location = Dpi.R(18, 24, 0, 0).Location });
+                        if (r.Item3 != null) { var b = Theme.SmallButton(r.Item4); b.Size = Dpi.Sz(88, 26); b.Location = Dpi.R(204, 26, 0, 0).Location; var a = r.Item3; b.Click += (s, e) => a(); p.Controls.Add(b); }
                     }
                     checks.Controls.Add(p);
                 }

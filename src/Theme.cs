@@ -23,12 +23,12 @@ namespace DuskLauncher
         public static readonly Color Good = Color.FromArgb(132, 178, 110);
         public static readonly Color Bad = Color.FromArgb(214, 90, 78);
         static string Serif { get { return FontAvailable("Palatino Linotype") ? "Palatino Linotype" : "Georgia"; } }
-        public static readonly Font Title = new Font(Serif, 26f, FontStyle.Bold);
-        public static readonly Font Heading = new Font(Serif, 11f, FontStyle.Bold);
-        public static readonly Font Body = new Font("Segoe UI", 10f);
-        public static readonly Font BodyBold = new Font("Segoe UI Semibold", 10.5f);
-        public static readonly Font Small = new Font("Segoe UI", 8.75f);
-        public static readonly Font Big = new Font(Serif, 16f, FontStyle.Bold);
+        public static readonly Font Title = new Font(Serif, Dpi.Pt(26f), FontStyle.Bold);
+        public static readonly Font Heading = new Font(Serif, Dpi.Pt(11f), FontStyle.Bold);
+        public static readonly Font Body = new Font("Segoe UI", Dpi.Pt(10f));
+        public static readonly Font BodyBold = new Font("Segoe UI Semibold", Dpi.Pt(10.5f));
+        public static readonly Font Small = new Font("Segoe UI", Dpi.Pt(8.75f));
+        public static readonly Font Big = new Font(Serif, Dpi.Pt(16f), FontStyle.Bold);
 
         static bool FontAvailable(string n) { using (var f = new InstalledFontCollection()) foreach (var ff in f.Families) if (ff.Name == n) return true; return false; }
 
@@ -37,7 +37,7 @@ namespace DuskLauncher
         // DropDownList combo boxes ignore BackColor with visual styles: draw the items ourselves
         public static void DarkCombo(ComboBox c)
         {
-            Style(c); c.DrawMode = DrawMode.OwnerDrawFixed; c.ItemHeight = 20;
+            Style(c); c.DrawMode = DrawMode.OwnerDrawFixed; c.ItemHeight = Dpi.I(20);
             c.DrawItem += (s, e) =>
             {
                 if (e.Index < 0) return;
@@ -137,12 +137,12 @@ namespace DuskLauncher
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             var r = ClientRectangle;
             using (var b = new LinearGradientBrush(r, Color.FromArgb(150, 10, 4, 6), Color.FromArgb(0, 10, 4, 6), 0f)) g.FillRectangle(b, r);
-            using (var b = new SolidBrush(Color.FromArgb(90, 0, 0, 0))) g.DrawString("THE DUSKBLOODS", Theme.Title, b, 30, 22);
-            using (var b = new LinearGradientBrush(new Rectangle(28, 18, 400, 50), Color.FromArgb(240, 214, 150), Theme.GoldDim, 90f)) g.DrawString("THE DUSKBLOODS", Theme.Title, b, 28, 20);
-            TextRenderer.DrawText(g, "O N L I N E   B E T A", Theme.Small, new Point(34, 68), Theme.GoldDim);
+            using (var b = new SolidBrush(Color.FromArgb(90, 0, 0, 0))) g.DrawString("THE DUSKBLOODS", Theme.Title, b, Dpi.F(30), Dpi.F(22));
+            using (var b = new LinearGradientBrush(Dpi.R(28, 18, 400, 50), Color.FromArgb(240, 214, 150), Theme.GoldDim, 90f)) g.DrawString("THE DUSKBLOODS", Theme.Title, b, Dpi.F(28), Dpi.F(20));
+            TextRenderer.DrawText(g, "O N L I N E   B E T A", Theme.Small, new Point(Dpi.I(34), Dpi.I(68)), Theme.GoldDim);
             using (var p = new Pen(Theme.Line)) g.DrawLine(p, 0, r.Height - 1, r.Width, r.Height - 1);
-            TextRenderer.DrawText(g, Right1, Theme.BodyBold, new Rectangle(r.Width - 330, 30, 300, 22), Theme.Text, TextFormatFlags.Right);
-            TextRenderer.DrawText(g, Right2, Theme.Small, new Rectangle(r.Width - 330, 54, 300, 20), Theme.Muted, TextFormatFlags.Right);
+            TextRenderer.DrawText(g, Right1, Theme.BodyBold, new Rectangle(r.Width - Dpi.I(330), Dpi.I(30), Dpi.I(300), Dpi.I(22)), Theme.Text, TextFormatFlags.Right);
+            TextRenderer.DrawText(g, Right2, Theme.Small, new Rectangle(r.Width - Dpi.I(330), Dpi.I(54), Dpi.I(300), Dpi.I(20)), Theme.Muted, TextFormatFlags.Right);
         }
     }
 }

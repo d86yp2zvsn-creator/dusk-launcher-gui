@@ -183,8 +183,11 @@ namespace DuskLauncher
         {
             pkg = p; s = VoiceSettings.Load(p);
             Text = "Voice & Audio"; BackColor = Theme.Bg; ForeColor = Theme.Text; Font = Theme.Body;
-            ClientSize = new Size(640, 650); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size(640, 650); FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = true; MinimizeBox = false; StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
+            AutoScroll = true;   // small screens / big scaling: scroll instead of cutting the page off
             HandleCreated += (o, e) => Theme.DarkTitleBar(this);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             int x = 24, y = 18;
             Action<Control, int> at = (c, h) => { c.Location = new Point(x, y); Controls.Add(c); y += h; };
             at(new Label { UseMnemonic = false, Text = "VOICE & AUDIO", Font = Theme.Heading, ForeColor = Theme.GoldDim, AutoSize = true }, 28);
@@ -247,6 +250,8 @@ namespace DuskLauncher
                 if (live.Error != null) { micState.Text = "Microphone: " + live.Error; micState.ForeColor = Theme.Bad; }
             };
             Shown += (o, e) => { RestartMeter(); tick.Start(); };
+            Dpi.Fit(this, new Size(520, 360));
+            save.Anchor = cancel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             FormClosed += (o, e) => { tick.Stop(); if (live != null) live.Dispose(); live = null; };
         }
 
