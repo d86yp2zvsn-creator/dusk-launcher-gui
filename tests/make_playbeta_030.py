@@ -59,5 +59,9 @@ a2 = 'if not defined DUSK_STARTER_DONE if errorlevel 10 if exist "%~dp0PLAY-BETA
 assert t.count(a2) == 1
 t = t.replace(a2, '')
 assert 'move /y "%~dp0PLAY-BETA.cmd.new" "%~f0"' not in t
+# the owner's test copy of the launcher has its own name: the testers channel lists Duskbloods.exe (an older version)
+# and the update would put that back over a test build
+assert t.count('"%~dp0Duskbloods.exe"') == 2
+t = t.replace('"%~dp0Duskbloods.exe"', '"%~dp0Duskbloods-0.3.0-test.exe"')
 (out / 'PLAY-BETA - start via Duskbloods.exe (TEST 0.3.0).cmd').write_bytes(t.encode('ascii'))
 print('written:', out / 'PLAY-BETA.cmd', '|', out / 'PLAY-BETA - start via Duskbloods.exe (TEST 0.3.0).cmd')

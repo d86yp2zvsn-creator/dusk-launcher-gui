@@ -189,6 +189,14 @@ namespace DuskLauncher
             var self = Self; var nw = self + ".new"; var old = self + ".old";
             if (!File.Exists(nw)) return false;
             if (!Signature.SameSignerOrUnsigned(self, nw)) { Log.Info("Launcher update refused: its signature does not match."); File.Delete(nw); return false; }
+            // never go back to an older launcher (e.g. a test build newer than the channel's copy)
+            try
+            {
+                var vNew = new Version(FileVersionInfo.GetVersionInfo(nw).FileVersion);
+                var vSelf = new Version(FileVersionInfo.GetVersionInfo(self).FileVersion);
+                if (vNew <= vSelf) { Log.Detail("Launcher update skipped: " + vNew + " is not newer than " + vSelf + "."); File.Delete(nw); return false; }
+            }
+            catch { }
             try
             {
                 if (File.Exists(old)) File.Delete(old);
