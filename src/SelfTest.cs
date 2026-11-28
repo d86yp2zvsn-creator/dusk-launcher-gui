@@ -256,8 +256,16 @@ namespace DuskLauncher
               && ev["EDEN_NX2_DUSK_VOICE_MODE"] == "vad" && ev["EDEN_NX2_DUSK_VOICE_SYSPROC"] == "0" && ev["EDEN_NX2_DUSK_VOICE_PAN"] == "-1" && ev["EDEN_NX2_DUSK_VOICE_MICTEST"] == "1");
             File.WriteAllText(pkg.P("user", "beta", "voice.ini"), "voice=0\r\nmic_volume=999\r\nvolume=-5\r\nptt=ESC\r\nmode=xyz\r\npan=7\r\n");
             var vb = VoiceSettings.Load(pkg); var eb = new Dictionary<string, string>(); vb.AddEnv(eb, false);
-            T("voice: launcher 0.2.1 file still read; out-of-range clamped, bad values keep the default", !vb.On && eb["EDEN_NX2_DUSK_VOICE"] == "0" && vb.MicVolume == 400 && vb.Volume == 0 && vb.Ptt == "B" && vb.Mode == "ptt" && vb.Pan == 1);
+            T("voice: launcher 0.2.1 file still read; out-of-range clamped, bad values keep the default, an unknown mode is kept", !vb.On && eb["EDEN_NX2_DUSK_VOICE"] == "0" && vb.MicVolume == 400 && vb.Volume == 0 && vb.Ptt == "B" && vb.Mode == "xyz" && vb.Pan == 1);
             // the game's own rewrite (after /vol etc.): comments after values, unknown keys, a bad value
+            foreach (var m in new[] { "toggle", "hold", "ptt", "vad", "future_mode" })
+            {
+                File.WriteAllText(pkg.P("user", "beta", "voice.ini"), "[voice]\r\nenabled=1\r\nmode=" + m + "\r\nptt_key=F5\r\n");
+                var vm = VoiceSettings.Load(pkg); var em = new Dictionary<string, string>(); vm.AddEnv(em, true);
+                vm.Volume = 77; vm.Save(pkg);   // a change of something else (as the window does)
+                T("voice: game-written mode=" + m + " kept on save + passed as it is", File.ReadAllText(pkg.P("user", "beta", "voice.ini")).Contains("\r\nmode=" + m + "\r\n") && em["EDEN_NX2_DUSK_VOICE_MODE"] == m);
+            }
+            T("voice: talk mode kinds (hold = ptt, toggle, vad, unknown = none)", VoiceSettings.ModeKind("hold") == "ptt" && VoiceSettings.ModeKind("PTT") == "ptt" && VoiceSettings.ModeKind("toggle") == "toggle" && VoiceSettings.ModeKind("vad") == "vad" && VoiceSettings.ModeKind("future_mode") == null);
             File.WriteAllText(pkg.P("user", "beta", "voice.ini"), "[voice]\r\nenabled=0\r\nmode=ptt\r\nptt_key=MOUSE4\r\nvolume=150   (voice output 0..200)\r\nmic_volume=abc\r\ninput=Realtek\r\nfuture_key=7\r\n");
             var vg = VoiceSettings.Load(pkg);
             T("voice: the game's file read (comment after a value, unknown key ignored, bad value keeps the old one)", !vg.On && vg.Ptt == "MOUSE4" && vg.Volume == 150 && vg.MicVolume == 100 && vg.In == "Realtek");

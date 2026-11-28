@@ -3,7 +3,7 @@
 // applies changes at once (mic / output / system_processing reopen the audio), and rewrites it after an in-game chat
 // command (/vol, /mic, /ptt, /voice ...). So the window writes it on every change, atomically (voice.ini.tmp -> rename),
 // and reads it fresh whenever it opens. Format (the game's; unknown keys ignored):
-//   [voice]  enabled=1|0  mode=ptt|vad  ptt_key=B  volume=0..200  mic_volume=0..400  input=<part of the mic's name>
+//   [voice]  enabled=1|0  mode=ptt|toggle|vad (the game also reads hold = ptt)  ptt_key=B  volume=0..200  mic_volume=0..400  input=<part of the mic's name>
 //            output=<part of the output's name>  system_processing=1|0  pan=1|0|-1  mic_test=1|0
 // The launcher's 0.1.2-0.2.1 keys (voice, in, out, ptt, sysproc, mictest) are still read.
 // At start the same values also go out as the EDEN_NX2_DUSK_VOICE_* variables for clients that do not read voice.ini
@@ -71,7 +71,9 @@ namespace DuskLauncher
                     case "mic_volume": if (num) v.MicVolume = Math.Max(0, Math.Min(400, n)); break;
                     case "volume": if (num) v.Volume = Math.Max(0, Math.Min(200, n)); break;
                     case "ptt_key": case "ptt": if (Keys.Contains(val.ToUpperInvariant())) v.Ptt = val.ToUpperInvariant(); break;
-                    case "mode": if (val == "vad" || val == "ptt") v.Mode = val; break;
+                    // kept exactly as written, also a value this launcher does not know (the game may know it) -
+                    // a launcher must never turn a game-written mode back into ptt
+                    case "mode": if (val != "") v.Mode = val; break;
                     case "system_processing": case "sysproc": if (val == "0" || val == "1") v.SysProc = val == "1"; break;
                     case "pan": if (num && n >= -1 && n <= 1) v.Pan = n; break;
                     case "mic_test": case "mictest": if (val == "0" || val == "1") v.MicTest = val == "1"; break;
@@ -145,10 +147,17 @@ namespace DuskLauncher
             env["EDEN_NX2_DUSK_VOICE_MICTEST"] = MicTest ? "1" : "0";
         }
 
+        // ptt | toggle | vad, or null for a mode this launcher does not know (it is left as it is)
+        public static string ModeKind(string m)
+        {
+            var l = (m ?? "").Trim().ToLowerInvariant();
+            return l == "ptt" || l == "hold" ? "ptt" : l == "toggle" ? "toggle" : l == "vad" ? "vad" : null;
+        }
+
         public string Summary()
         {
             if (!On) return "Voice chat: off";
-            return "Voice chat: on, " + (Mode == "vad" ? "voice activation" : "push-to-talk " + NormKey(Ptt)) +
+            return "Voice chat: on, " + (ModeKind(Mode) == "vad" ? "voice activation" : ModeKind(Mode) == "toggle" ? "push-to-talk toggle " + NormKey(Ptt) : ModeKind(Mode) == null ? "talk mode " + Mode + " (set in the game), key " + NormKey(Ptt) : "push-to-talk " + NormKey(Ptt)) +
                    "  |  Mic: " + (In == "" ? "Windows default" : In) + "  |  Out: " + (Out == "" ? "Windows default" : Out);
         }
 
@@ -214,7 +223,9 @@ namespace DuskLauncher
         readonly ComboBox mic = new ComboBox(), outDev = new ComboBox(), ptt = new ComboBox(), pan = new ComboBox();
         readonly TrackBar micVol = Slider(0, 400), vol = Slider(0, 200);
         readonly Label micVolTxt = Txt(""), volTxt = Txt(""), micState = Txt(""), keyHint = Txt("");
-        readonly RadioButton modePtt = Radio("Push-to-talk"), modeVad = Radio("Voice activation (talks when you speak)");
+        readonly RadioButton modePtt = Radio("Push-to-talk"), modeToggle = Radio("Push-to-talk toggle: press the key once = mic on, again = off"),
+                             modeVad = Radio("Voice activation (talks when you speak)");
+        string pickedMode;   // set only when the player clicks a talk mode; otherwise the file's mode is kept as it is
         readonly CheckBox sysproc = Box("Windows microphone processing (echo / noise reduction, if your mic offers it)");
         readonly CheckBox ingameTest = Box("In-game mic test: hear yourself in the game, nothing is sent");
         readonly LevelMeter meter = new LevelMeter();
@@ -267,7 +278,8 @@ namespace DuskLauncher
             Theme.DarkCombo(ptt); ptt.Items.AddRange(VoiceSettings.Keys); ptt.SetBounds(x + 140, y - 2, 110, 26); Controls.Add(ptt);
             pick.SetBounds(x + 258, y - 3, 110, 28); Controls.Add(pick);
             keyHint.Location = new Point(x + 376, y + 3); Controls.Add(keyHint); y += 30;
-            at(modeVad, 32);
+            at(modeToggle, 28);
+            at(modeVad, 30);
 
             at(sysproc, 26);
             var panLbl = Txt("Voices come from where the player is:"); panLbl.Location = new Point(x, y + 4); Controls.Add(panLbl);
@@ -285,7 +297,10 @@ namespace DuskLauncher
             Labels();
 
             EventHandler changed = (o, e) => { if (!loading) dirty = true; };
-            foreach (var c in new Control[] { on, modePtt, modeVad, sysproc, ingameTest }) ((ButtonBase)c).Click += changed;
+            foreach (var c in new Control[] { on, modePtt, modeToggle, modeVad, sysproc, ingameTest }) ((ButtonBase)c).Click += changed;
+            modePtt.Click += (o, e) => { pickedMode = "ptt"; Labels(); };
+            modeToggle.Click += (o, e) => { pickedMode = "toggle"; Labels(); };
+            modeVad.Click += (o, e) => { pickedMode = "vad"; Labels(); };
             on.CheckedChanged += changed; sysproc.CheckedChanged += changed; ingameTest.CheckedChanged += changed; modePtt.CheckedChanged += changed;
             foreach (var c in new[] { mic, outDev, ptt, pan }) c.SelectedIndexChanged += changed;
             micVol.ValueChanged += changed; vol.ValueChanged += changed;
@@ -326,7 +341,9 @@ namespace DuskLauncher
             FillDevices(mic, devIn, v.In); FillDevices(outDev, devOut, v.Out);
             micVol.Value = v.MicVolume; vol.Value = v.Volume;
             ptt.SelectedItem = VoiceSettings.NormKey(v.Ptt);
-            modePtt.Checked = v.Mode != "vad"; modeVad.Checked = v.Mode == "vad";
+            var kind = VoiceSettings.ModeKind(v.Mode);
+            modePtt.Checked = kind == "ptt"; modeToggle.Checked = kind == "toggle"; modeVad.Checked = kind == "vad";   // unknown: none
+            pickedMode = null;
             sysproc.Checked = v.SysProc; ingameTest.Checked = v.MicTest;
             pan.SelectedIndex = v.Pan == 0 ? 1 : v.Pan < 0 ? 2 : 0;
             loading = was;
@@ -375,6 +392,22 @@ namespace DuskLauncher
             micVol.Value = 222; Flush(true);
             var after = VoiceSettings.Load(pkg);
             if (after.MicVolume != 222 || after.Volume != 55 || after.Ptt != "F6") return "change after the game's rewrite lost the game's values";
+            // talk modes: the game's mode=toggle is shown and survives a change of something else; an unknown mode too
+            game = VoiceSettings.Load(pkg); game.Mode = "toggle"; game.Save(pkg);
+            lastPoll = DateTime.MinValue; Poll();
+            if (!modeToggle.Checked || modePtt.Checked) return "game's mode=toggle not shown";
+            micVol.Value = 210; Flush(true);
+            if (VoiceSettings.Load(pkg).Mode != "toggle") return "mode=toggle rewritten by a slider change";
+            game = VoiceSettings.Load(pkg); game.Mode = "future_mode"; game.Save(pkg);
+            lastPoll = DateTime.MinValue; Poll();
+            if (modePtt.Checked || modeToggle.Checked || modeVad.Checked) return "unknown mode shown as a known one";
+            vol.Value = 60; Flush(true);
+            if (VoiceSettings.Load(pkg).Mode != "future_mode") return "unknown mode rewritten";
+            var click = typeof(Control).GetMethod("OnClick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            modeToggle.Checked = true; click.Invoke(modeToggle, new object[] { EventArgs.Empty }); Flush(true);
+            if (VoiceSettings.Load(pkg).Mode != "toggle") return "the player's toggle choice not written";
+            modePtt.Checked = true; click.Invoke(modePtt, new object[] { EventArgs.Empty }); Flush(true);
+            if (VoiceSettings.Load(pkg).Mode != "ptt") return "the player's push-to-talk choice not written";
             Restore();
             var back = File.Exists(f) ? VoiceSettings.ReadAllShared(f) : null;
             if (back != originalText) return "Undo did not restore the file";
@@ -448,16 +481,22 @@ namespace DuskLauncher
             if (live == null || live.Error == null)
                 micState.Text = hearing ? "You hear your microphone on the chosen headphones / speakers (use headphones to avoid echo)."
                                         : "The bar shows your microphone level. \"Test mic\" plays it back to you.";
-            if (!picking) { keyHint.Text = modePtt.Checked ? "hold it while you talk" : "(not used with voice activation)"; keyHint.ForeColor = Theme.Muted; }
-            ptt.Enabled = pick.Enabled = modePtt.Checked;
-            if (!picking && modePtt.Checked && VoiceSettings.IsGameKey(ptt.SelectedItem as string)) { keyHint.Text = "also a game key - better pick another"; keyHint.ForeColor = Theme.Bad; }
+            bool keyUsed = !modeVad.Checked;
+            if (!picking)
+            {
+                keyHint.Text = modeVad.Checked ? "(not used with voice activation)" : modeToggle.Checked ? "press once to talk, again to stop"
+                             : modePtt.Checked ? "hold it while you talk" : "talk mode \"" + s.Mode + "\" set in the game (kept)";
+                keyHint.ForeColor = Theme.Muted;
+            }
+            ptt.Enabled = pick.Enabled = keyUsed;
+            if (!picking && keyUsed && VoiceSettings.IsGameKey(ptt.SelectedItem as string)) { keyHint.Text = "also a game key - better pick another"; keyHint.ForeColor = Theme.Bad; }
         }
 
         void Store()
         {
             s.On = on.Checked; s.In = Chosen(mic); s.Out = Chosen(outDev);
             s.MicVolume = micVol.Value; s.Volume = vol.Value;
-            s.Ptt = VoiceSettings.NormKey(ptt.SelectedItem as string); s.Mode = modeVad.Checked ? "vad" : "ptt";
+            s.Ptt = VoiceSettings.NormKey(ptt.SelectedItem as string); if (pickedMode != null) s.Mode = pickedMode;   // else the file's mode stays (also one the launcher does not know)
             s.SysProc = sysproc.Checked; s.MicTest = ingameTest.Checked;
             s.Pan = pan.SelectedIndex == 1 ? 0 : pan.SelectedIndex == 2 ? -1 : 1;
         }

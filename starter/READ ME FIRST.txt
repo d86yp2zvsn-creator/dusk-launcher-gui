@@ -2,8 +2,8 @@ Duskbloods online beta
 ======================
 Start the game with:  Duskbloods.exe   (double-click it; the "game" folder holds everything else)
 
-You need: Windows 10 / 11, your OWN copy of "THE DUSKBLOODS NETWORK TEST VER" (the folder that holds
-base\exefs\main), your OWN prod.keys and title.keys, and your invite code.
+You need: Windows 10 / 11, your OWN copy of the Network Test - the folder "THE DUSKBLOODS NETWORK TEST VER" (the one
+that holds base\exefs\main) OR its .nup / .nsp / .xci file -, your OWN prod.keys and title.keys, and your invite code.
 
 1. Unpack this folder to a SHORT path such as C:\Games (not Downloads or a cloud-drive folder).
 2. Double-click Duskbloods.exe. Type your invite code (it works once; a name is asked only if the code has none).
@@ -11,7 +11,9 @@ base\exefs\main), your OWN prod.keys and title.keys, and your invite code.
    The first time, Windows may show "Windows protected your PC": click More info, then Run anyway.
 3. The "Ready to play" list says what is still missing, with a button for each:
    - Your keys: "Open folder" opens game\user\keys - put prod.keys and title.keys there, then the list turns green by itself.
-   - Your game folder: "Choose..." - pick "THE DUSKBLOODS NETWORK TEST VER".
+   - Your game: "Choose..." - pick the folder "THE DUSKBLOODS NETWORK TEST VER", or "A game file" and your .nup.
+     (A .nup next to the beta folder is found by itself. A .nsp / .xci works too, but the very first start needs
+     the unpacked folder or a .nup once, for the game's regulation file.)
 4. Press PLAY. In the game: go online and search for a match.
    Playing with friends? Lobbies and parties are joined in the game.
    Voice chat: "Voice & Audio settings..." picks your microphone, headphones and push-to-talk key (with a mic test).
