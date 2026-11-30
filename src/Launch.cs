@@ -355,14 +355,21 @@ namespace DuskLauncher
                         var sum = md5.ComputeHash(d, 0, body);
                         bool ok = true; for (int i = 0; i < 16; i++) if (sum[i] != d[body + i]) { ok = false; break; }
                         if (!ok) { Log.Detail("Player name: save checksum unexpected - save left unchanged."); continue; }
-                        var cur = new StringBuilder(); bool end = false;
+                        // 2026-11-29 (as set_name.ps1): any readable UTF-16 name counts (Japanese, Cyrillic, emoji - before,
+                        // only printable ASCII did, and those players showed as *** to others). Still "not a name field":
+                        // a control char, 0xfffe / 0xffff, a non-zero unit after the terminator, a broken surrogate pair.
+                        var cur = new StringBuilder(); bool end = false, hi = false;
                         for (int i = 0; i < Len; i += 2)
                         {
                             int c = d[Off + i] + 256 * d[Off + i + 1];
-                            if (c == 0) { end = true; continue; }
-                            if (end || c < 32 || c > 0x7e) { ok = false; break; }
+                            if (c == 0) { if (hi) { ok = false; break; } end = true; continue; }
+                            if (end || c < 32 || (c >= 0x7f && c < 0xa0) || c >= 0xfffe) { ok = false; break; }
+                            if (c >= 0xd800 && c <= 0xdbff) { if (hi) { ok = false; break; } hi = true; }
+                            else if (c >= 0xdc00 && c <= 0xdfff) { if (!hi) { ok = false; break; } hi = false; }
+                            else if (hi) { ok = false; break; }
                             cur.Append((char)c);
                         }
+                        if (ok && hi) ok = false;
                         if (!ok) { Log.Detail("Player name: save layout unexpected - save left unchanged."); continue; }
                         if (cur.Length == 0 || cur.ToString() == name) continue;
                         var bdir = pkg.P("user", "beta", "save_backup"); Directory.CreateDirectory(bdir);

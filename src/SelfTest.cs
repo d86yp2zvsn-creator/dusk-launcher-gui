@@ -403,6 +403,30 @@ namespace DuskLauncher
             T("save name written + MD5 fixed + backup kept", Encoding.Unicode.GetString(after, 0x2271c, 22) == "nightwalker" && md5ok && Directory.GetFiles(pkg.P("user", "beta", "save_backup")).Length == 1);
             after[100] ^= 1; File.WriteAllBytes(sf, after); SaveName.Apply(pkg);
             T("save with a wrong checksum left alone", File.ReadAllBytes(sf)[100] == after[100] && Directory.GetFiles(pkg.P("user", "beta", "save_backup")).Length == 1);
+            // names outside plain ASCII (2026-11-29): readable ones are replaced, broken fields left alone
+            Func<byte[], bool> nameCase = field =>
+            {
+                var sv = new byte[1048592]; for (int i = 0; i < 4096; i++) sv[i] = (byte)(i * 7 + 3);
+                Array.Copy(field, 0, sv, 0x2271c, field.Length);
+                using (var md5 = MD5.Create()) Array.Copy(md5.ComputeHash(sv, 0, sv.Length - 16), 0, sv, sv.Length - 16, 16);
+                File.WriteAllBytes(sf, sv); SaveName.Apply(pkg);
+                var r = File.ReadAllBytes(sf);
+                bool changed = !r.SequenceEqual(sv);
+                if (!changed) return false;
+                bool sumOk; using (var md5 = MD5.Create()) sumOk = md5.ComputeHash(r, 0, r.Length - 16).SequenceEqual(r.Skip(r.Length - 16));
+                var exp = (byte[])sv.Clone(); Array.Clear(exp, 0x2271c, 34); var nb2 = Encoding.Unicode.GetBytes("nightwalker"); Array.Copy(nb2, 0, exp, 0x2271c, nb2.Length);
+                return sumOk && r.Take(r.Length - 16).SequenceEqual(exp.Take(exp.Length - 16));
+            };
+            Func<int[], byte[]> units = us => { var b = new byte[34]; for (int i = 0; i < us.Length; i++) { b[2 * i] = (byte)us[i]; b[2 * i + 1] = (byte)(us[i] >> 8); } return b; };
+            T("save name: Japanese / Cyrillic / emoji / max-length ASCII names replaced, MD5 valid, rest byte-identical",
+                nameCase(units(new[] { 0x591c, 0x884c, 0x8005 })) && nameCase(units(new[] { 0x0418, 0x0432, 0x0430, 0x043d }))
+                && nameCase(units(new[] { 0x41, 0xd83d, 0xde00, 0x42 })) && nameCase(units(Enumerable.Repeat(0x5a, 17).ToArray())));
+            T("save name: control char / C1 char / 0xffff / lone or end high surrogate / lone low surrogate / data after the zero left alone",
+                !nameCase(units(new[] { 0x41, 0x09, 0x42 })) && !nameCase(units(new[] { 0x41, 0x85 })) && !nameCase(units(new[] { 0x41, 0xffff }))
+                && !nameCase(units(new[] { 0xd83d, 0x41 })) && !nameCase(units(new[] { 0x41, 0xd83d })) && !nameCase(units(new[] { 0xde00, 0x41 }))
+                && !nameCase(units(new[] { 0x41, 0, 0x42 })));
+            T("save name: empty field (first start) and the same name left alone",
+                !nameCase(units(new int[0])) && !nameCase(Encoding.Unicode.GetBytes("nightwalker")));
 
             // test client set-up (port of client_prepare.ps1): hard links, one backup, junction to user\
             File.WriteAllText(pkg.P("some.dll"), "dll"); File.WriteAllText(pkg.P("qt.conf"), "conf");
