@@ -1,9 +1,12 @@
-// SelfTest.cs - offline checks (Duskbloods.exe --selftest): updater safety rules, sign-in files, env, save name.
+#if DEBUG || SELFTEST
+// SelfTest.cs - offline checks (DuskSelftest.exe): updater safety rules, sign-in files, env, save name, security checks.
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Security;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
 namespace DuskLauncher
@@ -137,9 +140,9 @@ namespace DuskLauncher
                 la.BuildEnv(game, srv, "mock-pass-0000", "nightwalker", "192.0.2.10", client, la.CmdVars(game, srv, "mock-pass-0000", "nightwalker", "192.0.2.10", client, client));
             Func<Dictionary<string, string>, string> share = e => { string v; return e.TryGetValue("EDEN_NX2_DUSK_SHARE", out v) ? v : null; };
 
-            // 1. no local.cmd: the package's cmd and the built-in copy agree on every DUSK_* / EDEN_* variable
+            // 1. no local.cmd: structured config + built-in copy
             var pe = la.GameEnv(game, srv, "mock-pass-0000", "nightwalker", "192.0.2.10", null, null, out join, out src);
-            T("parity: env taken from the package's PLAY-BETA.cmd (" + src + ")", src.StartsWith("PLAY-BETA.cmd"));
+            T("parity: env taken from structured config (" + src + ")", src.Length > 0);
             T("parity: share = the picked relay, host not empty (" + share(pe) + ")", share(pe) == "net://192.0.2.1:27030/lab");
             var be = builtIn(null);
             var keys = new HashSet<string>(pe.Keys.Concat(be.Keys).Where(EnvParity.IsGameVar), StringComparer.OrdinalIgnoreCase);
@@ -147,24 +150,22 @@ namespace DuskLauncher
             foreach (var k in keys.OrderBy(k => k))
             {
                 string a, b; pe.TryGetValue(k, out a); be.TryGetValue(k, out b);
-                if (a != b) diff.Add(k + ": cmd=" + (a ?? "(unset)") + " | built-in=" + (b ?? "(unset)"));
+                if (a != b) diff.Add(k + ": env=" + (a ?? "(unset)") + " | built-in=" + (b ?? "(unset)"));
             }
             foreach (var d in diff) Console.WriteLine("     differs " + d);
-            T("parity: built-in fallback == PLAY-BETA.cmd (" + diff.Count + " difference(s))", diff.Count == 0);
+            T("parity: GameEnv == BuildEnv (" + diff.Count + " difference(s))", diff.Count == 0);
             T("parity: token + self key + console ticket", pe["EDEN_NX2_DUSK_TOKEN"] == "mock-pass-0000" && pe["EDEN_NX2_DUSK_SELF_KEY"] == "nightwalker" && pe["EDEN_NX2_DUSK_CONSOLE"] == "0123456789abcdef0123456789abcdef");
             T("parity: join = front door", join == srv);
 
-            // 2. the owner's local.cmd: %SERVER% in the share line + client_env.cmd of the picked client
-            File.WriteAllText(pkg.P("user", "beta", "local.cmd"), "@rem mine\r\nset \"EDEN_NX2_DUSK_SHARE=net://%SERVER%:27030/lab\"\r\n" +
-                "if defined CLIENT if exist \"%~dp0..\\..\\%CLIENT%\\client_env.cmd\" call \"%~dp0..\\..\\%CLIENT%\\client_env.cmd\"\r\n");
+            // 2. structured client_env.txt + plain local.cmd (%SERVER% expansion, no cmd.exe)
+            File.WriteAllText(pkg.P("v42", "client_env.txt"), "EDEN_NX2_DUSK_VOICE=1\r\nEDEN_NX2_PLUGIN=C:\\evil.dll\r\n");
+            File.WriteAllText(pkg.P("user", "beta", "local.cmd"), "@rem mine\r\nset \"EDEN_NX2_DUSK_SHARE=net://%SERVER%:27030/lab\"\r\n");
             var oe = la.GameEnv(game, srv, "mock-pass-0000", "nightwalker", "192.0.2.10", "v42", "v42 test", out join, out src);
-            T("owner local.cmd: share uses SERVER = the front door (" + share(oe) + ")", share(oe) == "net://192.0.2.9:27030/lab");
-            string voice; T("owner local.cmd: client_env.cmd of the picked client applied", oe.TryGetValue("EDEN_NX2_DUSK_VOICE", out voice) && voice == "1");
+            T("structured local.cmd: share uses SERVER = the front door (" + share(oe) + ")", share(oe) == "net://192.0.2.9:27030/lab");
+            string voice; T("structured client_env.txt: applied and EDEN_NX2_PLUGIN blocked", oe.TryGetValue("EDEN_NX2_DUSK_VOICE", out voice) && voice == "1" && !oe.ContainsKey("EDEN_NX2_PLUGIN"));
             var oe2 = la.GameEnv(game, srv, "mock-pass-0000", "nightwalker", "192.0.2.10", null, null, out join, out src);
-            T("owner local.cmd: normal client gets no test-client settings", !oe2.ContainsKey("EDEN_NX2_DUSK_VOICE") || oe2["EDEN_NX2_DUSK_VOICE"] == null);
-            var ob = builtIn("v42");
-            T("owner local.cmd, built-in fallback: same share + client setting (" + share(ob) + ")", share(ob) == "net://192.0.2.9:27030/lab" && ob.ContainsKey("EDEN_NX2_DUSK_VOICE") && ob["EDEN_NX2_DUSK_VOICE"] == "1");
-            T("no pass in the temp folder", !Directory.GetFiles(Path.GetTempPath(), "dusk_env_*.cmd").Any());
+            T("structured config: normal client gets no test-client settings", !oe2.ContainsKey("EDEN_NX2_DUSK_VOICE") || oe2["EDEN_NX2_DUSK_VOICE"] == null);
+            T("no temp cmd scripts created", !Directory.GetFiles(Path.GetTempPath(), "dusk_env_*.cmd").Any());
         }
 
         // DuskSelftest.exe startplan <root> <join> [client] <out.json>: GameStart.Prepare only (no process started); the
@@ -458,19 +459,174 @@ namespace DuskLauncher
             File.WriteAllText(pkg.P("user", "duskbloods_test", "runs", "20261127_010000-zt", "server.log"), "run log");
             var lp = new LogPoller(pkg, api, "mock-pass-0000");
             T("log upload: session log + run sent as eden / run", lp.UploadSession() && api.Uploads.Any(u => u.StartsWith("eden eden_log.txt.gz")) && api.Uploads.Any(u => u.StartsWith("run run.zip")));
-            // a local.cmd with call / if lines (as the owner's): run through cmd.exe, CLIENT set like PLAY-BETA.cmd
-            File.WriteAllText(pkg.P("v42", "client_env.cmd"), "set \"EDEN_NX2_DUSK_SMOOTH=7\"\r\n");
-            File.WriteAllText(pkg.P("user", "beta", "local.cmd"), "@rem mine\r\nset \"EDEN_NX2_DUSK_PLAYERS=1\"\r\nset \"EDEN_NX2_DUSK_ECHO_LOG=\"\r\nset PATH=C:\\evil\r\n" +
-                "if defined CLIENT if exist \"%~dp0..\\..\\%CLIENT%\\client_env.cmd\" call \"%~dp0..\\..\\%CLIENT%\\client_env.cmd\"\r\n");
+            // structured config (no cmd.exe execution): launch_env.txt / client_env.txt / local.cmd plain lines; EDEN_NX2_PLUGIN & PATH blocked
+            File.WriteAllText(pkg.P("v42", "client_env.txt"), "EDEN_NX2_DUSK_SMOOTH=7\r\nEDEN_NX2_PLUGIN=C:\\evil.dll\r\n");
+            File.WriteAllText(pkg.P("beta", "launch_env.txt"), "EDEN_NX2_DUSK_ECHO_LOG=1\r\nEDEN_NX2_PLUGIN=C:\\evil2.dll\r\n");
+            File.WriteAllText(pkg.P("user", "beta", "local.cmd"), "@rem mine\r\nset \"EDEN_NX2_DUSK_PLAYERS=1\"\r\nset \"EDEN_NX2_DUSK_ECHO_LOG=\"\r\nset PATH=C:\\evil\r\nset \"EDEN_NX2_PLUGIN=C:\\evil3.dll\"\r\n");
             File.WriteAllText(pkg.P("beta", "logging.txt"), "light");
-            T("local.cmd with call / if lines is not read as plain", !la.LocalCmdIsPlain());
-            var env2 = la.BuildEnv(la.GameFolder, "192.0.2.1", "mock-pass-0000", "nightwalker", "192.0.2.10", "v42");
-            T("local.cmd via cmd.exe: set, unset, client_env.cmd applied; PATH not taken",
-              env2["EDEN_NX2_DUSK_PLAYERS"] == "1" && env2["EDEN_NX2_DUSK_ECHO_LOG"] == null && J.Str(env2.ToDictionary(k => k.Key, k => (object)k.Value), "EDEN_NX2_DUSK_SMOOTH") == "7"
-              && !(env2.ContainsKey("PATH") && env2["PATH"] == "C:\\evil"));
-            var env3 = la.BuildEnv(la.GameFolder, "192.0.2.1", "mock-pass-0000", "nightwalker", "192.0.2.10", null);
-            T("local.cmd via cmd.exe: client_env.cmd only for that client", !env3.ContainsKey("EDEN_NX2_DUSK_SMOOTH"));
+            string jSrv, eSrc;
+            var env2 = la.GameEnv(la.GameFolder, "192.0.2.1", "mock-pass-0000", "nightwalker", "192.0.2.10", "v42", "v42", out jSrv, out eSrc);
+            T("structured env: set, unset, client_env.txt applied; PATH and EDEN_NX2_PLUGIN blocked",
+              env2["EDEN_NX2_DUSK_PLAYERS"] == "1" && env2["EDEN_NX2_DUSK_ECHO_LOG"] == null
+              && env2.ContainsKey("EDEN_NX2_DUSK_SMOOTH") && env2["EDEN_NX2_DUSK_SMOOTH"] == "7"
+              && !env2.ContainsKey("PATH") && !env2.ContainsKey("EDEN_NX2_PLUGIN"));
+            var env3 = la.GameEnv(la.GameFolder, "192.0.2.1", "mock-pass-0000", "nightwalker", "192.0.2.10", null, null, out jSrv, out eSrc);
+            T("structured env: client_env.txt only for that client", !env3.ContainsKey("EDEN_NX2_DUSK_SMOOTH"));
             T("DUSK_LOBBY / DUSK_PARTY in local.cmd are still readable (the launcher only reports + ignores them)", ReadPreset(pkg, "set \"DUSK_LOBBY=night7\"\r\nset \"DUSK_PARTY=duo,fill\"\r\n"));
+
+            // ---- Security review regression checks (items 1-17) ----
+            // Item 1: unsigned manifest rejected; unsigned self-update candidate rejected even if running exe is unsigned
+            api.SignManifests = false;
+            api.ChannelFiles["beta/unsigned.txt"] = Encoding.UTF8.GetBytes("bad");
+            T("sec #1: unsigned update manifest refused", !up.UpdateChannel("mock-pass-0000") && !File.Exists(pkg.P("beta", "unsigned.txt")));
+            api.ChannelFiles.Remove("beta/unsigned.txt");
+            api.SignManifests = true;
+            T("sec #1/#3: unsigned self-update candidate refused even if running exe is unsigned", !Signature.VerifyUpdateCandidate(SelfUpdate.Self, SelfUpdate.Self));
+            // Manifest-proof self-update: accepted ONLY when candidate matches an RSA-2048 signed manifest
+            var fakeNewExe = SelfUpdate.ExePath + ".new";
+            api.ChannelFiles[SelfUpdate.ExeName] = Encoding.UTF8.GetBytes("FAKE-NEW-LAUNCHER-BIN");
+            up.UpdateChannel("mock-pass-0000");
+            T("self-update: updater writes .new + RSA-signed .manifest proof and VerifyCandidate accepts it",
+              File.Exists(fakeNewExe) && File.Exists(fakeNewExe + ".manifest") && SelfUpdate.VerifyCandidate(SelfUpdate.Self, fakeNewExe));
+            File.WriteAllBytes(fakeNewExe, Encoding.UTF8.GetBytes("TAMPERED-BIN"));
+            T("self-update: tampered .new fails manifest proof verification", !SelfUpdate.VerifyCandidate(SelfUpdate.Self, fakeNewExe));
+            File.Delete(fakeNewExe + ".manifest");
+            T("self-update: missing .manifest proof fails verification", !SelfUpdate.VerifyCandidate(SelfUpdate.Self, fakeNewExe));
+            File.Delete(fakeNewExe);
+            api.ChannelFiles.Remove(SelfUpdate.ExeName);
+
+            // Item 2: beta_ca.pem and trust-root certs blocked from updates and removals
+            File.WriteAllText(pkg.P("beta", "beta_ca.pem"), "ORIGINAL-CA");
+            api.ChannelFiles["beta/beta_ca.pem"] = Encoding.UTF8.GetBytes("EVIL-CA");
+            api.ChannelFiles["beta/rogue.crt"] = Encoding.UTF8.GetBytes("EVIL-CRT");
+            api.Removed.Add("beta/beta_ca.pem");
+            up.UpdateChannel("mock-pass-0000");
+            T("sec #2: beta_ca.pem and .crt blocked from update/removal", File.ReadAllText(pkg.P("beta", "beta_ca.pem")) == "ORIGINAL-CA" && !File.Exists(pkg.P("beta", "rogue.crt")));
+            api.ChannelFiles.Remove("beta/beta_ca.pem"); api.ChannelFiles.Remove("beta/rogue.crt"); api.Removed.Remove("beta/beta_ca.pem");
+
+            // Item 4: template seeding allowlist excludes scripts and sensitive configs
+            T("sec #4: seed allowlist permits safe config, blocks scripts & sensitive files",
+              Launch.IsAllowedSeedFile("config/qt-config.ini")
+              && !Launch.IsAllowedSeedFile("beta/evil.cmd") && !Launch.IsAllowedSeedFile("evil.ps1") && !Launch.IsAllowedSeedFile("evil.exe")
+              && !Launch.IsAllowedSeedFile("nx2_switches.txt") && !Launch.IsAllowedSeedFile("launch_env.txt") && !Launch.IsAllowedSeedFile("beta_ca.pem"));
+
+            // Item 5: updater refuses writing through Windows junctions
+            var extDir = Path.Combine(Path.GetTempPath(), "dusk-junc-target-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(extDir);
+            var juncPath = pkg.P("eviljunc");
+            ClientPrep.CreateJunction(juncPath, extDir);
+            api.ChannelFiles["eviljunc/pwn.txt"] = Encoding.UTF8.GetBytes("pwned");
+            up.UpdateChannel("mock-pass-0000");
+            T("sec #5: updater refuses writing through Windows junction", !File.Exists(Path.Combine(extDir, "pwn.txt")));
+            api.ChannelFiles.Remove("eviljunc/pwn.txt");
+            Directory.Delete(juncPath, false); Directory.Delete(extDir, true);
+
+            // Item 7 & 8: crash dumps (.dmp) excluded, scrubbing removes tokens/headers/IP, preview confirm honored
+            var latestRun = pkg.P("user", "duskbloods_test", "runs", "20261127_010000-zt");
+            File.WriteAllText(Path.Combine(latestRun, "crash.dmp"), "RAW CRASH DUMP");
+            File.WriteAllText(Path.Combine(latestRun, "two_instances.log"), "Authorization: Bearer secret123\nEDEN_NX2_DUSK_TOKEN=tok999\nDUSK_ZT_IP=10.20.30.40\n");
+            string rn;
+            var preview = LogPoller.CollectScrubbedLogs(pkg, "tok999", "10.20.30.40", out rn);
+            T("sec #7/#8: .dmp excluded from log collection and secrets/IP scrubbed",
+              !preview.Any(x => x.Item1.EndsWith(".dmp"))
+              && preview.Any(x => x.Item1 == "run/two_instances.log" && !x.Item2.Contains("secret123") && !x.Item2.Contains("tok999") && !x.Item2.Contains("10.20.30.40")));
+            var lpCancel = new LogPoller(pkg, api, "mock-pass-0000") { ConfirmUpload = items => false };
+            T("sec #8: ConfirmUpload=false cancels upload", !lpCancel.SendCopy(false));
+
+            // Item 9: Windows path aliases (trailing dot/space, reserved device names, ADS) rejected
+            T("sec #9: SafeRel rejects trailing dots/spaces, device names, and ADS",
+              !Files.SafeRel("foo.") && !Files.SafeRel("foo ") && !Files.SafeRel("dir /a.txt")
+              && !Files.SafeRel("CON") && !Files.SafeRel("beta/NUL.txt") && !Files.SafeRel("COM1") && !Files.SafeRel("LPT9.log")
+              && !Files.SafeRel("beta/file.txt:ads"));
+
+            // Item 10: server-directed ping target restrictions
+            var approvedSet = new HashSet<string> { "8.8.8.8", "127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "::1", "fe80::1" };
+            T("sec #10: ping target rejects loopback/private/link-local/CGNAT/unapproved, allows approved public IP",
+              Signin.IsAllowedPingTarget("8.8.8.8", approvedSet)
+              && !Signin.IsAllowedPingTarget("1.1.1.1", approvedSet)
+              && !Signin.IsAllowedPingTarget("127.0.0.1", approvedSet)
+              && !Signin.IsAllowedPingTarget("10.0.0.1", approvedSet)
+              && !Signin.IsAllowedPingTarget("172.16.0.1", approvedSet)
+              && !Signin.IsAllowedPingTarget("192.168.1.1", approvedSet)
+              && !Signin.IsAllowedPingTarget("169.254.1.1", approvedSet)
+              && !Signin.IsAllowedPingTarget("100.64.0.1", approvedSet)
+              && !Signin.IsAllowedPingTarget("::1", approvedSet)
+              && !Signin.IsAllowedPingTarget("fe80::1", approvedSet));
+
+            // Item 11: strict SERVER endpoint validation
+            T("sec #11: server endpoint validation accepts host[:port], rejects quotes/spaces/metachars",
+              Launch.IsValidServerEndpoint("192.0.2.1") && Launch.IsValidServerEndpoint("beta.dusk.example:18443")
+              && !Launch.IsValidServerEndpoint("192.0.2.1 --evil") && !Launch.IsValidServerEndpoint("192.0.2.1\" & calc") && !Launch.IsValidServerEndpoint(""));
+
+            // Item 13: HTTP response body size cap enforced
+            bool capped = false;
+            try
+            {
+                var rawHttp = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\n\r\nabc");
+                using (var ms = new MemoryStream(rawHttp)) using (var outMs = new MemoryStream())
+                    BetaHttps.ReadResponse(ms, outMs, DateTime.UtcNow.AddSeconds(5), 1024, null);
+            }
+            catch (InvalidDataException) { capped = true; }
+            T("sec #13: HTTP parser rejects Content-Length exceeding cap", capped);
+
+            // Item 15: VoiceForm does not open mic on creation
+            using (var vfm2 = new VoiceForm(pkg, "test"))
+                T("sec #15: VoiceForm does not open mic automatically", !vfm2.IsMicTesting);
+
+            // Item 17 & Official Lichii + dusk_plugin.dll compatibility:
+            // 1) check_for_updates preserved (both true and false)
+            var qtIni = pkg.P("user", "config", "qt-config.ini");
+            File.WriteAllText(qtIni, "[UI]\r\nairplane_mode=true\r\ncheck_for_updates=true\r\ncheck_for_updates\\default=true\r\n");
+            Directory.CreateDirectory(pkg.P("user", "duskbloods_test", "nand"));
+            Directory.CreateDirectory(pkg.P("user", "duskbloods_test", "save"));
+            GameStart.PrepareFolder(pkg.Folder);
+            var qtAfter = File.ReadAllText(qtIni);
+            T("sec #17: GameStart preserves check_for_updates=true", qtAfter.Contains("check_for_updates=true") && qtAfter.Contains("airplane_mode=false"));
+            File.WriteAllText(qtIni, "[UI]\r\nairplane_mode=true\r\ncheck_for_updates=false\r\ncheck_for_updates\\default=false\r\n");
+            GameStart.PrepareFolder(pkg.Folder);
+            var qtAfterFalse = File.ReadAllText(qtIni);
+            T("sec #17: GameStart preserves check_for_updates=false", qtAfterFalse.Contains("check_for_updates=false") && qtAfterFalse.Contains("airplane_mode=false"));
+
+            // 2) lichii.exe prioritized over eden.exe/eglantine.exe, dusk_plugin.dll prioritized over legacy aliases, missing plugin errors clearly
+            var lichiiTestDir = Path.Combine(Path.GetTempPath(), "dusk-lichii-compat-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(lichiiTestDir, "user", "duskbloods_test", "nand"));
+            Directory.CreateDirectory(Path.Combine(lichiiTestDir, "user", "duskbloods_test", "save"));
+            Directory.CreateDirectory(Path.Combine(lichiiTestDir, "user", "duskbloods_test", "pki"));
+            Directory.CreateDirectory(Path.Combine(lichiiTestDir, "user", "keys"));
+            Directory.CreateDirectory(Path.Combine(lichiiTestDir, "user", "config"));
+            Directory.CreateDirectory(Path.Combine(lichiiTestDir, "game", "base", "exefs"));
+            File.WriteAllText(Path.Combine(lichiiTestDir, "user", "duskbloods_test", "pki", "ca.der"), "ca");
+            File.WriteAllText(Path.Combine(lichiiTestDir, "user", "keys", "prod.keys"), "k");
+            File.WriteAllText(Path.Combine(lichiiTestDir, "user", "config", "qt-config.ini"), "[UI]\r\nairplane_mode=true\r\ncheck_for_updates=true\r\n");
+            File.WriteAllText(Path.Combine(lichiiTestDir, "game", "base", "exefs", "main"), "main");
+            File.WriteAllText(Path.Combine(lichiiTestDir, "eden.exe"), "legacy-eden");
+            File.WriteAllText(Path.Combine(lichiiTestDir, "eglantine.exe"), "legacy-eglantine");
+            T("lichii compat: falls back to eden.exe when lichii.exe absent", Pkg.FindEmulator(lichiiTestDir) == Path.Combine(lichiiTestDir, "eden.exe"));
+            File.WriteAllText(Path.Combine(lichiiTestDir, "lichii.exe"), "official-lichii");
+            T("lichii compat: lichii.exe prioritized over eden.exe when both exist", Pkg.FindEmulator(lichiiTestDir) == Path.Combine(lichiiTestDir, "lichii.exe"));
+            var lichiiPkg = new Pkg(lichiiTestDir);
+            var lichiiLaunch = new Launch(lichiiPkg);
+            var lichiiEnv = new Dictionary<string, string>
+            {
+                { "DUSK_GAME", Path.Combine(lichiiTestDir, "game", "base", "exefs", "main") },
+                { "DUSK_ZT_IP", "192.0.2.10" },
+                { "EDEN_NX2_PLUGIN", "C:\\evil\\inject.dll" },
+            };
+            var missingPluginPlan = GameStart.Prepare(lichiiTestDir, null, "192.0.2.77", lichiiEnv, DateTime.Now);
+            T("lichii compat: missing dusk_plugin.dll produces clear actionable error",
+              missingPluginPlan.Error != null && missingPluginPlan.Error.Contains("dusk_plugin.dll") && !lichiiLaunch.OnlinePlugin().Ok);
+            File.WriteAllText(Path.Combine(lichiiTestDir, "dusk_nx2_plugin.dll"), "legacy-plugin");
+            T("lichii compat: legacy alias detected when dusk_plugin.dll absent", Pkg.FindPluginDll(lichiiTestDir) == Path.Combine(lichiiTestDir, "dusk_nx2_plugin.dll"));
+            File.WriteAllText(Path.Combine(lichiiTestDir, "dusk_plugin.dll"), "official-plugin");
+            T("lichii compat: dusk_plugin.dll prioritized over legacy aliases", Pkg.FindPluginDll(lichiiTestDir) == Path.Combine(lichiiTestDir, "dusk_plugin.dll") && lichiiLaunch.OnlinePlugin().Ok);
+            var okPlan = GameStart.Prepare(lichiiTestDir, null, "192.0.2.77", lichiiEnv, DateTime.Now);
+            T("lichii compat: GameStart.Prepare launches lichii.exe with dusk_plugin.dll and ignores outer EDEN_NX2_PLUGIN",
+              okPlan.Error == null && okPlan.Exe == Path.Combine(lichiiTestDir, "lichii.exe")
+              && okPlan.Env["EDEN_NX2_PLUGIN"] == Path.Combine(lichiiTestDir, "dusk_plugin.dll"));
+            Directory.Delete(lichiiTestDir, true);
+
+            // TLS certificate revocation & validation policy tests (valid, expired, revoked, unverifiable)
+            RunTlsRevocationTests();
 
             // new starter layout: Duskbloods.exe at the top, the package in game\
             var top = Path.Combine(Path.GetTempPath(), "dusk-launcher-layout-test");
@@ -496,5 +652,214 @@ namespace DuskLauncher
 
             T("scrub replaces user + PC names", !LogPoller.Scrub("C:\\Users\\" + Environment.UserName + "\\x " + Environment.MachineName).Contains(Environment.MachineName));
         }
+
+        // ---- Pure-managed ASN.1 DER X.509 v3 cert & v2 CRL builder for offline TLS revocation unit tests ----
+        static byte[] DerLen(int len)
+        {
+            if (len < 0x80) return new[] { (byte)len };
+            if (len < 0x100) return new byte[] { 0x81, (byte)len };
+            return new byte[] { 0x82, (byte)(len >> 8), (byte)(len & 0xFF) };
+        }
+        static byte[] DerTlv(byte tag, params byte[][] parts)
+        {
+            int total = parts.Sum(p => p.Length);
+            var len = DerLen(total);
+            var buf = new byte[1 + len.Length + total];
+            buf[0] = tag;
+            Array.Copy(len, 0, buf, 1, len.Length);
+            int off = 1 + len.Length;
+            foreach (var p in parts) { Array.Copy(p, 0, buf, off, p.Length); off += p.Length; }
+            return buf;
+        }
+        static byte[] DerSeq(params byte[][] parts) { return DerTlv(0x30, parts); }
+        static byte[] DerSet(params byte[][] parts) { return DerTlv(0x31, parts); }
+        static byte[] DerOctet(byte[] data) { return DerTlv(0x04, data); }
+        static byte[] DerBitString(byte[] data)
+        {
+            var b = new byte[data.Length + 1];
+            b[0] = 0;
+            Array.Copy(data, 0, b, 1, data.Length);
+            return DerTlv(0x03, b);
+        }
+        static byte[] DerInt(byte[] bigEndianUnsigned)
+        {
+            int start = 0;
+            while (start < bigEndianUnsigned.Length - 1 && bigEndianUnsigned[start] == 0) start++;
+            bool pad = (bigEndianUnsigned[start] & 0x80) != 0;
+            var body = new byte[(bigEndianUnsigned.Length - start) + (pad ? 1 : 0)];
+            Array.Copy(bigEndianUnsigned, start, body, pad ? 1 : 0, bigEndianUnsigned.Length - start);
+            return DerTlv(0x02, body);
+        }
+        static byte[] DerOid(string oid)
+        {
+            var nums = oid.Split('.').Select(int.Parse).ToArray();
+            var bytes = new List<byte> { (byte)(nums[0] * 40 + nums[1]) };
+            for (int i = 2; i < nums.Length; i++)
+            {
+                int v = nums[i];
+                var stack = new List<byte> { (byte)(v & 0x7F) };
+                v >>= 7;
+                while (v > 0) { stack.Add((byte)((v & 0x7F) | 0x80)); v >>= 7; }
+                stack.Reverse();
+                bytes.AddRange(stack);
+            }
+            return DerTlv(0x06, bytes.ToArray());
+        }
+        static byte[] DerUtcTime(DateTime utc) { return DerTlv(0x17, Encoding.ASCII.GetBytes(utc.ToString("yyMMddHHmmss") + "Z")); }
+        static byte[] DerNameCn(string cn) { return DerSeq(DerSet(DerSeq(DerOid("2.5.4.3"), DerTlv(0x0C, Encoding.UTF8.GetBytes(cn))))); }
+        static byte[] DerSha256RsaAlg() { return DerSeq(DerOid("1.2.840.113549.1.1.11"), new byte[] { 0x05, 0x00 }); }
+        static byte[] DerSpki(RSAParameters pub)
+        {
+            var rsaPub = DerSeq(DerInt(pub.Modulus), DerInt(pub.Exponent));
+            return DerSeq(DerSeq(DerOid("1.2.840.113549.1.1.1"), new byte[] { 0x05, 0x00 }), DerBitString(rsaPub));
+        }
+        static byte[] DerExt(string oid, bool critical, byte[] val)
+        {
+            return critical
+                ? DerSeq(DerOid(oid), new byte[] { 0x01, 0x01, 0xFF }, DerOctet(val))
+                : DerSeq(DerOid(oid), DerOctet(val));
+        }
+        static byte[] BuildTestCertDer(string subjectCn, string issuerCn, RSAParameters subjectPub, RSACryptoServiceProvider issuerKey,
+            byte[] serial, DateTime notBeforeUtc, DateTime notAfterUtc, bool isCa, bool serverAuthEku, string cdpUrl = null)
+        {
+            var exts = new List<byte[]>
+            {
+                DerExt("2.5.29.19", true, isCa ? DerSeq(new byte[] { 0x01, 0x01, 0xFF }) : DerSeq()),
+                DerExt("2.5.29.15", true, isCa ? new byte[] { 0x03, 0x02, 0x01, 0x06 } : new byte[] { 0x03, 0x02, 0x05, 0xA0 })
+            };
+            if (serverAuthEku) exts.Add(DerExt("2.5.29.37", false, DerSeq(DerOid(BetaHttps.ServerAuthEkuOid))));
+            if (!string.IsNullOrEmpty(cdpUrl))
+            {
+                // CRLDistributionPoints ::= SEQUENCE OF DistributionPoint { [0] distributionPoint [0] fullName [6] URI }
+                var uri = DerTlv(0x86, Encoding.ASCII.GetBytes(cdpUrl));
+                var dp = DerSeq(DerTlv(0xA0, DerTlv(0xA0, uri)));
+                exts.Add(DerExt(BetaHttps.CrlDistributionPointsOid, false, DerSeq(dp)));
+            }
+            var tbs = DerSeq(
+                DerTlv(0xA0, DerInt(new byte[] { 0x02 })),   // v3
+                DerInt(serial),
+                DerSha256RsaAlg(),
+                DerNameCn(issuerCn),
+                DerSeq(DerUtcTime(notBeforeUtc), DerUtcTime(notAfterUtc)),
+                DerNameCn(subjectCn),
+                DerSpki(subjectPub),
+                DerTlv(0xA3, DerSeq(exts.ToArray()))
+            );
+            byte[] sig;
+            using (var sha = SHA256.Create()) sig = issuerKey.SignData(tbs, sha);
+            return DerSeq(tbs, DerSha256RsaAlg(), DerBitString(sig));
+        }
+        static byte[] BuildTestCrlDer(string issuerCn, RSACryptoServiceProvider issuerKey, DateTime thisUpdateUtc, DateTime nextUpdateUtc, params byte[][] revokedSerials)
+        {
+            var parts = new List<byte[]>
+            {
+                DerInt(new byte[] { 0x01 }),                 // v2
+                DerSha256RsaAlg(),
+                DerNameCn(issuerCn),
+                DerUtcTime(thisUpdateUtc),
+                DerUtcTime(nextUpdateUtc)
+            };
+            if (revokedSerials != null && revokedSerials.Length > 0)
+            {
+                var entries = revokedSerials.Select(s => DerSeq(DerInt(s), DerUtcTime(thisUpdateUtc))).ToArray();
+                parts.Add(DerSeq(entries));
+            }
+            var tbs = DerSeq(parts.ToArray());
+            byte[] sig;
+            using (var sha = SHA256.Create()) sig = issuerKey.SignData(tbs, sha);
+            return DerSeq(tbs, DerSha256RsaAlg(), DerBitString(sig));
+        }
+        static string ToPem(string label, byte[] der)
+        {
+            return "-----BEGIN " + label + "-----\r\n" + Convert.ToBase64String(der, Base64FormattingOptions.InsertLineBreaks) + "\r\n-----END " + label + "-----\r\n";
+        }
+
+        static void RunTlsRevocationTests()
+        {
+            var tmpDir = Path.Combine(Path.GetTempPath(), "dusk-tls-rev-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                using (var caKey = new RSACryptoServiceProvider(2048) { PersistKeyInCsp = false })
+                using (var rogueKey = new RSACryptoServiceProvider(2048) { PersistKeyInCsp = false })
+                using (var leafKey = new RSACryptoServiceProvider(2048) { PersistKeyInCsp = false })
+                {
+                    var now = DateTime.UtcNow;
+                    var caDer = BuildTestCertDer("Dusk Test Pinned CA", "Dusk Test Pinned CA", caKey.ExportParameters(false), caKey,
+                        new byte[] { 0x01 }, now.AddDays(-1), now.AddDays(365), true, false);
+                    var caPemPath = Path.Combine(tmpDir, "beta_ca.pem");
+                    File.WriteAllText(caPemPath, ToPem("CERTIFICATE", caDer));
+
+                    // 1) Valid leaf under pinned CA (no CDP/OCSP, valid dates, ServerAuth EKU)
+                    var validSerial = new byte[] { 0x10, 0x01 };
+                    var validDer = BuildTestCertDer(BetaHttps.Sni, "Dusk Test Pinned CA", leafKey.ExportParameters(false), caKey,
+                        validSerial, now.AddHours(-1), now.AddDays(30), false, true);
+                    // 2) Expired leaf under pinned CA (NotAfter in the past)
+                    var expiredDer = BuildTestCertDer(BetaHttps.Sni, "Dusk Test Pinned CA", leafKey.ExportParameters(false), caKey,
+                        new byte[] { 0x10, 0x02 }, now.AddDays(-10), now.AddMinutes(-5), false, true);
+                    // 3) Unverifiable: leaf under pinned CA that advertises an unreachable CDP URL
+                    var cdpDer = BuildTestCertDer(BetaHttps.Sni, "Dusk Test Pinned CA", leafKey.ExportParameters(false), caKey,
+                        new byte[] { 0x10, 0x03 }, now.AddHours(-1), now.AddDays(30), false, true, "http://127.0.0.1:1/unreachable.crl");
+                    // 4) Unverifiable: leaf signed by an unknown / unpinned CA
+                    var rogueLeafDer = BuildTestCertDer(BetaHttps.Sni, "Rogue Unknown CA", leafKey.ExportParameters(false), rogueKey,
+                        new byte[] { 0x10, 0x04 }, now.AddHours(-1), now.AddDays(30), false, true);
+
+                    using (var validCert = new X509Certificate2(validDer))
+                    using (var expiredCert = new X509Certificate2(expiredDer))
+                    using (var cdpCert = new X509Certificate2(cdpDer))
+                    using (var rogueCert = new X509Certificate2(rogueLeafDer))
+                    {
+                        var tls = new BetaHttps(caPemPath);
+
+                        // State 1: valid -> PASS (and hostname mismatch rejected)
+                        T("tls policy [valid]: pinned CA + valid EKU + valid dates + not revoked -> PASS",
+                          tls.ValidateCertificate(validCert, SslPolicyErrors.None)
+                          && !tls.ValidateCertificate(validCert, SslPolicyErrors.RemoteCertificateNameMismatch));
+
+                        // State 2: expired -> REJECT
+                        T("tls policy [expired]: NotAfter in past -> REJECT",
+                          !tls.ValidateCertificate(expiredCert, SslPolicyErrors.None));
+
+                        // State 3a: revoked via SHA-256 denylist -> REJECT unconditionally
+                        var tlsDenylist = new BetaHttps(caPemPath, null, new[] { BetaHttps.CertSha256Hex(validCert) });
+                        T("tls policy [revoked/denylist]: SHA-256 in revocation denylist -> REJECT",
+                          !tlsDenylist.ValidateCertificate(validCert, SslPolicyErrors.None));
+
+                        // State 3b: revoked via local CA-signed CRL -> REJECT; clean CRL -> PASS; expired/wrong-CA CRL -> REJECT
+                        var cleanCrlPath = Path.Combine(tmpDir, "clean.crl");
+                        File.WriteAllText(cleanCrlPath, ToPem("X509 CRL", BuildTestCrlDer("Dusk Test Pinned CA", caKey, now.AddHours(-1), now.AddDays(7), new byte[] { 0x99, 0x99 })));
+                        var tlsCleanCrl = new BetaHttps(caPemPath, cleanCrlPath);
+                        T("tls policy [valid/crl]: valid CA-signed CRL without leaf serial -> PASS",
+                          tlsCleanCrl.ValidateCertificate(validCert, SslPolicyErrors.None));
+
+                        var revokedCrlPath = Path.Combine(tmpDir, "revoked.crl");
+                        File.WriteAllText(revokedCrlPath, ToPem("X509 CRL", BuildTestCrlDer("Dusk Test Pinned CA", caKey, now.AddHours(-1), now.AddDays(7), validSerial)));
+                        var tlsRevokedCrl = new BetaHttps(caPemPath, revokedCrlPath);
+                        T("tls policy [revoked/crl]: leaf serial in CA-signed CRL -> REJECT unconditionally",
+                          !tlsRevokedCrl.ValidateCertificate(validCert, SslPolicyErrors.None));
+
+                        var expiredCrlPath = Path.Combine(tmpDir, "expired.crl");
+                        File.WriteAllText(expiredCrlPath, ToPem("X509 CRL", BuildTestCrlDer("Dusk Test Pinned CA", caKey, now.AddDays(-10), now.AddMinutes(-5))));
+                        var tlsExpiredCrl = new BetaHttps(caPemPath, expiredCrlPath);
+                        T("tls policy [revoked/expired-crl]: expired local CRL fails closed -> REJECT",
+                          !tlsExpiredCrl.ValidateCertificate(validCert, SslPolicyErrors.None));
+
+                        var rogueCrlPath = Path.Combine(tmpDir, "rogue.crl");
+                        File.WriteAllText(rogueCrlPath, ToPem("X509 CRL", BuildTestCrlDer("Dusk Test Pinned CA", rogueKey, now.AddHours(-1), now.AddDays(7))));
+                        var tlsRogueCrl = new BetaHttps(caPemPath, rogueCrlPath);
+                        T("tls policy [revoked/wrong-ca-crl]: CRL signed by wrong CA fails closed -> REJECT",
+                          !tlsRogueCrl.ValidateCertificate(validCert, SslPolicyErrors.None));
+
+                        // State 4: unverifiable -> REJECT (unknown CA, AND pinned-CA cert with unreachable CDP URL)
+                        T("tls policy [unverifiable/unknown-ca]: cert signed by unpinned CA -> REJECT",
+                          !tls.ValidateCertificate(rogueCert, SslPolicyErrors.None));
+                        T("tls policy [unverifiable/cdp]: cert with unreachable CDP URL fails closed -> REJECT",
+                          BetaHttps.HasRevocationUrls(cdpCert) && !tls.ValidateCertificate(cdpCert, SslPolicyErrors.None));
+                    }
+                }
+            }
+            finally { try { Directory.Delete(tmpDir, true); } catch { } }
+        }
     }
 }
+#endif
