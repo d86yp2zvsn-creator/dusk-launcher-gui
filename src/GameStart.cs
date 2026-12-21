@@ -167,7 +167,7 @@ namespace DuskLauncher
                      + "save_directory\\default=false\nsave_directory=\n"
                      + "load_directory\\default=false\nload_directory=\n"
                      + "sdmc_directory\\default=false\nsdmc_directory=\n\n"
-                     + "[System]\nairplane_mode\\default=false\nairplane_mode=false\n\n"
+                     + "[Services]\nairplane_mode\\default=false\nairplane_mode=false\n\n"
                      + "[Debugging]\nuse_gdbstub\\default=false\nuse_gdbstub=false\n\n"
                      + "[UI]\npauseWhenInBackground\\default=false\npauseWhenInBackground=false\n"
                      + "muteWhenInBackground\\default=false\nmuteWhenInBackground=false\n";
