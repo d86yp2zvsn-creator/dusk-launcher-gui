@@ -228,6 +228,25 @@ namespace DuskLauncher
                     }
                 }
             }
+            // Mirror regulation_nt_1_0.bin into default portable user\nand\ BCAT too, so non-ASCII
+            // Windows paths (where SetEdenPath falls back to user\nand\) still load BCAT without 2122-0002.
+            if (File.Exists(reg))
+            {
+                try
+                {
+                    var fbBcat = pkg.P("user", "nand", "system", "save", "bcat", "0400D1D02399A000", "Regulation");
+                    var fbReg = Path.Combine(fbBcat, "regulation_nt_1_0.bin");
+                    long curLen = new FileInfo(reg).Length;
+                    long fbLen = File.Exists(fbReg) ? new FileInfo(fbReg).Length : 0;
+                    if (curLen > 0 && fbLen != curLen)
+                    {
+                        Directory.CreateDirectory(fbBcat);
+                        if (File.Exists(fbReg)) try { File.SetAttributes(fbReg, FileAttributes.Normal); } catch { }
+                        File.Copy(reg, fbReg, true);
+                    }
+                }
+                catch { }
+            }
         }
 
         // the beta certificate for this session; the player's own is put back afterwards (RestorePki)

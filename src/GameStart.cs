@@ -174,8 +174,22 @@ namespace DuskLauncher
                      + "muteWhenInBackground\\default=false\nmuteWhenInBackground=false\n";
             }
             foreach (var kv in keys) text = SetKey(text, kv.Item1, kv.Item2);
+            text = EnsureKey(text, "Data%20Storage", "nand_directory", Posix(nand));
+            text = EnsureKey(text, "Data%20Storage", "save_directory", Posix(save));
+            text = EnsureKey(text, "Services", "airplane_mode", "false");
             File.WriteAllBytes(config, new UTF8Encoding(false).GetBytes(text.Replace("\n", "\r\n")));       // Python write_text on Windows: CRLF
             return null;
+        }
+
+        static string EnsureKey(string text, string section, string key, string value)
+        {
+            var k = Regex.Escape(key);
+            if (Regex.IsMatch(text, "(?m)^" + k + "=[^\n]*$")) return text;
+            var hdr = "[" + section + "]";
+            var line = key + "\\default=false\n" + key + "=" + value + "\n";
+            var idx = text.IndexOf(hdr + "\n", StringComparison.Ordinal);
+            if (idx >= 0) return text.Insert(idx + hdr.Length + 1, line);
+            return text.TrimEnd('\n') + "\n\n" + hdr + "\n" + line;
         }
 
         static string Posix(string p) { return p.Replace('\\', '/'); }
