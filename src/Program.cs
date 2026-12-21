@@ -18,15 +18,15 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Signs in to the Duskbloods online beta, keeps the package up to date and starts the game.")]
 [assembly: AssemblyCompany("Duskbloods online beta")]
 [assembly: AssemblyCopyright("Duskbloods online beta")]
-[assembly: AssemblyVersion("0.3.3.0")]
-[assembly: AssemblyFileVersion("0.3.3.0")]
-[assembly: AssemblyInformationalVersion("0.3.3")]
+[assembly: AssemblyVersion("0.3.4.0")]
+[assembly: AssemblyFileVersion("0.3.4.0")]
+[assembly: AssemblyInformationalVersion("0.3.4")]
 
 namespace DuskLauncher
 {
     static class Program
     {
-        public const string Version = "0.3.3";
+        public const string Version = "0.3.4";
 
         // the starter keeps the package in game\ beside the top-level start files (Duskbloods.exe, READ ME FIRST.txt);
         // the old layout has the exe beside PLAY-BETA.cmd. A folder whose beta\ has the CA is the package.
@@ -45,7 +45,10 @@ namespace DuskLauncher
             return exeDir;
         }
 
-        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+#if DEBUG || SELFTEST
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+        static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
         static void ShotOf(System.Windows.Forms.Form f, string file)
         {
             f.Refresh(); Application.DoEvents();
@@ -55,6 +58,7 @@ namespace DuskLauncher
                 b.Save(file, System.Drawing.Imaging.ImageFormat.Png);
             }
         }
+#endif
 
         [STAThread]
         static int Main(string[] args)
@@ -67,26 +71,38 @@ namespace DuskLauncher
                 return GameStart.FromCommandLine(args);
             }
             Dpi.ReadTestSwitches();   // before anything touches Theme (fonts)
+#if DEBUG || SELFTEST
             if (Path.GetFileNameWithoutExtension(Application.ExecutablePath).Equals("DuskSelftest", StringComparison.OrdinalIgnoreCase)) return SelfTest.Run(args);
+#endif
             var o = new Options { Args = args };
+#if DEBUG || SELFTEST
             string shotFile = null;
+#endif
             for (int i = 0; i < args.Length; i++)
             {
                 switch (args[i])
                 {
-                    case "--folder": o.Folder = args[++i]; break;
-                    case "--mock": o.Mock = true; break;
-                    case "--shots": o.ShotsDir = args[++i]; break;
-                    case "--shot": shotFile = args[++i]; break;   // start-up as usual, one picture of the window, quit
+                    case "--folder": if (i + 1 < args.Length) o.Folder = args[++i]; break;
                     case "--simulate": o.DryRun = true; break;
                     case "--really-launch": break;   // old switch (0.1.x): the real start is the default now
                     case "--after-update": o.AfterUpdate = true; break;
+#if DEBUG || SELFTEST
+                    case "--mock": o.Mock = true; break;
+                    case "--shots": if (i + 1 < args.Length) o.ShotsDir = args[++i]; break;
+                    case "--shot": if (i + 1 < args.Length) shotFile = args[++i]; break;
                     case "--selftest": return SelfTest.Run();
+#endif
                 }
             }
+#if DEBUG || SELFTEST
             if (o.Mock || o.ShotsDir != null || shotFile != null) o.DryRun = true;
+#endif
             try { SelfUpdate.CleanupOld(); } catch { }
+#if DEBUG || SELFTEST
             if (o.Folder == null) o.Folder = o.Mock ? MockApi.MakeMockPackage(signedIn: true) : AppDomain.CurrentDomain.BaseDirectory;
+#else
+            if (o.Folder == null) o.Folder = AppDomain.CurrentDomain.BaseDirectory;
+#endif
             if (!o.Mock) o.Folder = PackageFolder(o.Folder);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -99,7 +115,9 @@ namespace DuskLauncher
                 if (IsPackage(remembered)) o.Folder = remembered;
                 else
                 {
+#if DEBUG || SELFTEST
                     if (shotFile != null) { using (var ff = new FolderForm(exeDir)) { ff.Show(); Application.DoEvents(); ShotOf(ff, shotFile); } return 0; }
+#endif
                     using (var ff = new FolderForm(exeDir))
                     {
                         if (ff.ShowDialog() != DialogResult.OK || !IsPackage(ff.Chosen)) return 1;
@@ -113,8 +131,11 @@ namespace DuskLauncher
             using (var m = new Mutex(false, key))
             {
                 if (!m.WaitOne(0)) { MessageBox.Show("The Duskbloods launcher for this folder is already open.", "Duskbloods"); return 1; }
+#if DEBUG || SELFTEST
                 if (shotFile != null) o.ShotsDir = Path.GetDirectoryName(Path.GetFullPath(shotFile));   // keeps OnShown from starting twice
+#endif
                 var f = new MainForm(o);
+#if DEBUG || SELFTEST
                 if (shotFile != null)
                 {
                     f.Show(); Application.DoEvents();
@@ -129,6 +150,7 @@ namespace DuskLauncher
                     if (o.Mock) { f.Close(); f.Dispose(); var g = new MainForm(new Options { Folder = MockApi.MakeMockPackage(signedIn: false), Mock = true, ShotsDir = o.ShotsDir }); g.Show(); Application.DoEvents(); g.Startup(); Application.DoEvents(); g.Shot(Path.Combine(o.ShotsDir, "0_first_start_from_starter.png")); g.Close(); }
                     return 0;
                 }
+#endif
                 Application.Run(f);
             }
             return 0;

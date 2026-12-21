@@ -55,7 +55,7 @@ namespace DuskLauncher
             }
             set { Directory.CreateDirectory(pkg.UserBeta); File.WriteAllText(pkg.P("user", "beta", "game.txt"), value + "\r\n"); }
         }
-        // the game = the extracted folder (base\exefs\main), or a package file the emulator loads itself (.nup / .nsp / .xci)
+        // the game = the extracted folder (base\exefs\main or exefs\main), or a package file the emulator loads itself (.nup / .nsp / .xci)
         public static bool ValidGame(string g)
         {
             try
@@ -63,35 +63,128 @@ namespace DuskLauncher
                 if (string.IsNullOrEmpty(g)) return false;
                 g = g.Trim('"');
                 if (Nup.IsPackageFile(g)) return true;
-                return File.Exists(Path.Combine(g, "base", "exefs", "main"));
+                return File.Exists(Path.Combine(g, "base", "exefs", "main"))
+                    || File.Exists(Path.Combine(g, "exefs", "main"));
             }
             catch { return false; }
         }
         public static bool IsGameFile(string g) { return Nup.IsPackageFile(g); }
         // what the emulator is given with -g (DUSK_GAME)
-        public static string GameMain(string g) { return IsGameFile(g) ? g : Path.Combine(g, "base", "exefs", "main"); }
-        // the user may pick the game folder itself, its parent, or base\ - find the folder that holds base\exefs\main
+        public static string GameMain(string g)
+        {
+            if (IsGameFile(g)) return g;
+            var underBase = Path.Combine(g, "base", "exefs", "main");
+            return File.Exists(underBase) ? underBase : Path.Combine(g, "exefs", "main");
+        }
+        // find regulation_nt.bin inside an extracted game folder (supports base\romfs, flat romfs, or root)
+        public static string FindRegulationSource(string game)
+        {
+            foreach (var c in new[]
+            {
+                Path.Combine(game, "base", "romfs", "regulation_nt.bin"),
+                Path.Combine(game, "romfs", "regulation_nt.bin"),
+                Path.Combine(game, "regulation_nt.bin"),
+            })
+                if (File.Exists(c)) return c;
+            return null;
+        }
+        // the user may pick the game folder itself, its parent, or base\ - find the folder that holds base\exefs\main (or exefs\main)
         public static string NormaliseGame(string picked)
         {
-            if (ValidGame(picked)) return picked;
             var up = Path.GetDirectoryName(picked);
-            if (Path.GetFileName(picked).Equals("base", StringComparison.OrdinalIgnoreCase) && ValidGame(up)) return up;
+            if (Path.GetFileName(picked).Equals("base", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(up) && File.Exists(Path.Combine(up, "base", "exefs", "main"))) return up;
+            if (ValidGame(picked)) return picked;
             try { foreach (var d in Directory.GetDirectories(picked)) if (ValidGame(d)) return d; } catch { }
             return null;
         }
         public Check Game() { return GameFolder != null ? Check.Good() : new Check { Problem = "Your game is not set.", Fix = "Choose \"THE DUSKBLOODS NETWORK TEST VER\" (the folder that holds base\\exefs\\main), or your Network Test .nup / .nsp / .xci file." }; }
-        public static bool EmulatorRunning() { return Process.GetProcessesByName("eglantine-netpatch").Length > 0; }
-        public Check Package() { return File.Exists(pkg.P(Pkg.EmulatorExe)) ? Check.Good() : new Check { Problem = "The game files are not downloaded yet.", Fix = "Sign in: the download starts by itself (about 300 MB)." }; }
+        public static bool EmulatorRunning()
+        {
+            foreach (var name in Pkg.EmulatorProcessNames)
+            {
+                foreach (var proc in Process.GetProcessesByName(name))
+                {
+                    try
+                    {
+                        // Reap lingering windowless zombie emulator processes (>10 s old with no visible game window)
+                        // so players are never blocked from relaunching after a post-closeEvent teardown hang.
+                        bool hasWin = GameStart.HasVisibleGameWindow(proc.Id);
+                        if (!hasWin)
+                        {
+                            double ageSec = 0;
+                            try { ageSec = (DateTime.Now - proc.StartTime).TotalSeconds; } catch { }
+                            if (ageSec >= 10.0)
+                            {
+                                Log.Info("Reaping windowless zombie emulator process " + name + " (PID " + proc.Id + ", age " + (int)ageSec + "s).");
+                                try { proc.Kill(); proc.WaitForExit(2000); } catch { }
+                                continue;
+                            }
+                        }
+                        return true;
+                    }
+                    catch { return true; }
+                    finally { try { proc.Dispose(); } catch { } }
+                }
+            }
+            return false;
+        }
+        public Check Package() { return Pkg.FindEmulator(pkg.Folder) != null ? Check.Good() : new Check { Problem = "The game files are not downloaded yet.", Fix = "Sign in: the download starts by itself (about 300 MB)." }; }
+        public Check OnlinePlugin(string client = null)
+        {
+            var dir = string.IsNullOrEmpty(client) ? pkg.Folder : pkg.P(client);
+            if (Pkg.FindPluginDll(dir) != null || Pkg.FindPluginDll(pkg.Folder) != null) return Check.Good();
+            return new Check
+            {
+                Problem = "Required online plugin (" + Pkg.PluginDll + ") is missing.",
+                Fix = "Place " + Pkg.PluginDll + " next to " + Pkg.EmulatorExe + " in your beta folder."
+            };
+        }
+
+        // Explicit allowlist for package template seeding into user\ (excludes scripts, executables, certs, and security-sensitive configs)
+        static readonly HashSet<string> AllowedSeedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "config/qt-config.ini",
+            "duskbloods_test/config.ini",
+            "duskbloods_test/profile.json",
+            "duskbloods_test/settings.ini",
+        };
+        static readonly HashSet<string> BlockedSeedExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".cmd", ".bat", ".ps1", ".psm1", ".psd1", ".exe", ".dll", ".vbs", ".vbe", ".js", ".jse",
+            ".wsf", ".wsh", ".msi", ".scr", ".com", ".pif", ".hta", ".lnk", ".reg", ".pem", ".crt", ".cer", ".der", ".p7b", ".pfx"
+        };
+        static readonly HashSet<string> BlockedSeedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "nx2_switches.txt", "launch_env.txt", "launch_env.json", "beta_ca.pem", "ca.der",
+            "pass.txt", "local.cmd", "local.env", "local.json", "server.txt", "relays.txt",
+            "frontdoor.txt", "relay.txt", "channels.txt", "console.txt", "log_upload_on.txt", "no_log_upload.txt", "voice.ini"
+        };
+
+        public static bool IsAllowedSeedFile(string rel)
+        {
+            if (string.IsNullOrEmpty(rel)) return false;
+            var norm = rel.Replace('\\', '/');
+            if (!Files.SafeRelPath(norm)) return false;
+            if (Files.IsProtectedTrustFile(norm)) return false;
+            var name = Path.GetFileName(norm);
+            var ext = Path.GetExtension(name);
+            if (BlockedSeedNames.Contains(name) || BlockedSeedExts.Contains(ext)) return false;
+            return AllowedSeedPaths.Contains(norm);
+        }
 
         // ---- the steps between the checks and the start (all idempotent; nothing of the player's is overwritten) ----
         public void PrepareFolders(string game)
         {
             var seed = pkg.P("beta", "seed");
-            if (Directory.Exists(seed))
+            if (Directory.Exists(seed) && !Files.IsReparsePoint(seed))
                 foreach (var f in Directory.GetFiles(seed, "*", SearchOption.AllDirectories))
                 {
-                    var dst = pkg.P("user", f.Substring(seed.Length + 1));
-                    if (File.Exists(dst)) continue;                     // only files that do not exist yet (robocopy /xc /xn /xo)
+                    if (!Files.ValidatePathNoReparse(seed, f)) continue;
+                    var rel = f.Substring(seed.Length + 1);
+                    if (!IsAllowedSeedFile(rel)) { Log.Detail("Seed file skipped (not in allowlist): " + rel); continue; }
+                    var dst = pkg.P("user", rel);
+                    if (!Files.ValidatePathNoReparse(pkg.User, dst)) continue;
+                    if (File.Exists(dst)) continue;                     // only files that do not exist yet
                     Directory.CreateDirectory(Path.GetDirectoryName(dst));
                     File.Copy(f, dst);
                 }
@@ -99,24 +192,40 @@ namespace DuskLauncher
                 Directory.CreateDirectory(d);
             var bcat = pkg.P("user", "duskbloods_test", "nand", "system", "save", "bcat", "0400D1D02399A000", "Regulation");
             var reg = Path.Combine(bcat, "regulation_nt_1_0.bin");
-            if (!File.Exists(reg))
+            long regLen = 0;
+            try { if (File.Exists(reg)) regLen = new FileInfo(reg).Length; } catch { regLen = 0; }
+            bool validReg = regLen > 0;
+            if (IsGameFile(game))
             {
-                Directory.CreateDirectory(bcat);
-                if (IsGameFile(game))
+                if (!validReg)
                 {
+                    Directory.CreateDirectory(bcat);
                     // a .nup stores regulation_nt.bin plainly; .nsp / .xci are encrypted (nothing to read here)
                     var isNup = Path.GetExtension(game).Equals(".nup", StringComparison.OrdinalIgnoreCase);
                     var data = isNup ? Nup.Extract(game, "regulation_nt.bin") : null;
-                    if (data == null) throw new FileNotFoundException(isNup
+                    if (data == null || data.Length == 0) throw new FileNotFoundException(isNup
                         ? "regulation_nt.bin could not be read from " + Path.GetFileName(game) + " - is it the Network Test .nup?"
                         : "A " + Path.GetExtension(game) + " file holds the game regulation encrypted. Start once with the extracted game folder or a .nup (it is kept afterwards).");
+                    if (File.Exists(reg)) try { File.SetAttributes(reg, FileAttributes.Normal); } catch { }
                     File.WriteAllBytes(reg, data);
+                }
+            }
+            else
+            {
+                var src = FindRegulationSource(game);
+                if (src == null)
+                {
+                    if (!validReg) throw new FileNotFoundException("base\\romfs\\regulation_nt.bin is missing - is the game folder complete?");
                 }
                 else
                 {
-                    var src = Path.Combine(game, "base", "romfs", "regulation_nt.bin");
-                    if (!File.Exists(src)) throw new FileNotFoundException("base\\romfs\\regulation_nt.bin is missing - is the game folder complete?");
-                    File.Copy(src, reg, true);
+                    long srcLen = new FileInfo(src).Length;
+                    if (!validReg || regLen != srcLen)
+                    {
+                        Directory.CreateDirectory(bcat);
+                        if (File.Exists(reg)) try { File.SetAttributes(reg, FileAttributes.Normal); } catch { }
+                        File.Copy(src, reg, true);
+                    }
                 }
             }
         }
@@ -160,24 +269,29 @@ namespace DuskLauncher
             };
         }
 
-        // the game's environment: from the package's own PLAY-BETA.cmd (EnvParity: exactly what this release's cmd sets);
-        // the built-in copy below only when that cmd has no recognisable env block. joinServer = SERVER after local.cmd.
+        // the game's environment: built from structured config (beta\launch_env.json / launch_env.txt + player overrides)
+        // with an explicit allowlist of approved env vars (never executes PLAY-BETA.cmd or cmd.exe; blocks EDEN_NX2_PLUGIN).
         public Dictionary<string, string> GameEnv(string game, string server, string pass, string name, string lanIp, string client, string clientLabel, out string joinServer, out string source)
         {
             var vars = CmdVars(game, server, pass, name, lanIp, client, clientLabel);
+            var env = BuildEnv(game, server, pass, name, lanIp, client, vars);
             var r = EnvParity.Run(pkg, vars);
-            if (r != null && r.Env.Count > 0)
-            {
-                joinServer = string.IsNullOrEmpty(r.Server) ? server : r.Server;
-                source = "PLAY-BETA.cmd of this package" + (r.Dropped > 0 ? " (" + r.Dropped + " line(s) skipped)" : "");
-                return r.Env;
-            }
-            source = "built-in copy (PLAY-BETA.cmd env block not found)";
             joinServer = server;
-            return BuildEnv(game, server, pass, name, lanIp, client, vars);
+            source = "structured config";
+            if (r != null)
+            {
+                foreach (var kv in r.Env)
+                {
+                    if (EnvParity.IsApprovedEnvVar(kv.Key)) env[kv.Key] = kv.Value;
+                }
+                if (!string.IsNullOrEmpty(r.Server) && IsValidServerEndpoint(r.Server)) joinServer = r.Server;
+                source = r.Source + (r.Dropped > 0 ? " (" + r.Dropped + " disallowed entry(s) skipped)" : "");
+            }
+            env.Remove("EDEN_NX2_PLUGIN");
+            return env;
         }
 
-        // ---- environment: the same variables, in the same order, as PLAY-BETA.cmd lines 133-202 ----
+        // ---- environment: approved variables only, structured config (no cmd.exe execution) ----
         public Dictionary<string, string> BuildEnv(string game, string server, string pass, string name, string lanIp, string client = null, Dictionary<string, string> cmdVars = null)
         {
             var e = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -199,20 +313,20 @@ namespace DuskLauncher
             e["EDEN_NX2_DUSK_CONSOLE"] = pkg.ReadLine1("user", "beta", "console.txt");
             e["EDEN_NX2_DUSK_PLAYERS"] = null;
             e["EDEN_NX2_DUSK_PEER_NOSELF"] = pkg.ReadLine1("beta", "peer_noself.txt") == "1" ? "1" : null;
-            // package diagnostics: the release decides them (beta\launch_env.txt, KEY=VALUE per line, comes with the
-            // channel). Without that file: the T21 values PLAY-BETA.cmd carries today.
-            var diag = LoadEnvFile(pkg.P("beta", "launch_env.txt")) ?? DefaultDiag();
-            foreach (var kv in diag) e[kv.Key] = kv.Value;
+            // package diagnostics from structured beta\launch_env.txt (allowlisted keys only, EDEN_NX2_PLUGIN blocked)
+            int dropped;
+            var diag = EnvParity.ParseKeyValueFile(pkg.P("beta", "launch_env.txt"), out dropped) ?? DefaultDiag();
+            foreach (var kv in diag) if (EnvParity.IsApprovedEnvVar(kv.Key)) e[kv.Key] = kv.Value;
             var logMode = (pkg.ReadLine1("beta", "logging.txt") ?? "light").ToLowerInvariant();
             e["EDEN_NX2_LOG_SOCKETS"] = e["EDEN_NX2_DUSK_LOG_BYTES"] = e["EDEN_NX2_DUSK_LOG_RX"] = null;
             if (logMode == "full") { e["EDEN_NX2_LOG_SOCKETS"] = "1"; e["EDEN_NX2_DUSK_LOG_BYTES"] = "4096"; e["EDEN_NX2_DUSK_LOG_RX"] = "1"; }
             e["EDEN_NX2_DUSK_POS_LOG"] = null;
             if (logMode == "off") { foreach (var k in new[] { "EDEN_NX2_DUSK_CHR_WATCH", "EDEN_NX2_DUSK_ECHO_LOG", "EDEN_NX2_DUSK_PC_PROBE", "EDEN_NX2_DUSK_FORGE_WATCH" }) e[k] = null; e["EDEN_NX2_DUSK_POS_LOG"] = "0"; }
-            // the player's own settings (user\beta\local.cmd): plain `set "NAME=VALUE"` lines only
-            // local.cmd with only set / rem lines: read directly; anything else (call, if ...): run it through cmd.exe
-            // the way PLAY-BETA.cmd does (CLIENT = the chosen test client) and take what it changed
-            if (LocalCmdIsPlain()) foreach (var kv in LocalCmd()) e[kv.Key] = kv.Value;
-            else RunLocalCmd(e, cmdVars ?? CmdVars(game, server, pass, name, lanIp, client, null));
+            // player overrides (structured local.json / local.env / plain set lines in local.cmd; NEVER invokes cmd.exe)
+            string srvOut; int localDropped;
+            foreach (var kv in EnvParity.ParsePlayerOverrides(pkg, server, out srvOut, out localDropped))
+                if (EnvParity.IsApprovedEnvVar(kv.Key)) e[kv.Key] = kv.Value;
+            e.Remove("EDEN_NX2_PLUGIN");
             return e;
         }
 
@@ -225,21 +339,6 @@ namespace DuskLauncher
                 { "EDEN_NX2_DUSK_PC_PROBE", "0x172f9dc!200@chr;0x108c0a4!200@chr;0x17e0d20!40;0x10206c0!40@chr;0x101b804!20" },
                 { "EDEN_NX2_DUSK_FORGE_WATCH", "1" },
             };
-        }
-
-        static Dictionary<string, string> LoadEnvFile(string f)
-        {
-            if (!File.Exists(f)) return null;
-            var d = new Dictionary<string, string>();
-            foreach (var line in File.ReadAllLines(f))
-            {
-                var t = line.Trim(); if (t.Length == 0 || t.StartsWith("#")) continue;
-                int eq = t.IndexOf('='); if (eq <= 0) continue;
-                var k = t.Substring(0, eq).Trim();
-                if (!Regex.IsMatch(k, "^(EDEN_NX2_|DUSK_)[A-Z0-9_]+$")) continue;   // never PATH or anything else
-                var v = t.Substring(eq + 1); d[k] = v.Length == 0 ? null : v;
-            }
-            return d;
         }
 
         public bool LocalCmdIsPlain()
@@ -255,54 +354,21 @@ namespace DuskLauncher
             return true;
         }
 
-        static readonly HashSet<string> NeverFromLocal = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { "PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "WINDIR", "CLIENT", "PROMPT", "TEMP", "TMP" };
-
-        // runs user\beta\local.cmd in cmd.exe with the environment built so far and applies the variables it changed
-        public void RunLocalCmd(Dictionary<string, string> e, Dictionary<string, string> cmdVars)
-        {
-            var f = pkg.P("user", "beta", "local.cmd");
-            if (!File.Exists(f)) return;
-            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /s /c \"call \"" + f + "\" >nul 2>&1 & set\"")
-            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, WorkingDirectory = pkg.Folder, StandardOutputEncoding = Encoding.Default };
-            foreach (var kv in e) { if (kv.Value == null) psi.EnvironmentVariables.Remove(kv.Key); else psi.EnvironmentVariables[kv.Key] = kv.Value; }
-            foreach (var kv in cmdVars) { if (kv.Value == null) psi.EnvironmentVariables.Remove(kv.Key); else psi.EnvironmentVariables[kv.Key] = kv.Value; }
-            var before = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (System.Collections.DictionaryEntry kv in psi.EnvironmentVariables) before[(string)kv.Key] = (string)kv.Value;
-            var after = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            using (var p = Process.Start(psi))
-            {
-                var outText = p.StandardOutput.ReadToEnd();
-                if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } Log.Info("local.cmd did not finish - your own settings were not applied."); return; }
-                foreach (var line in outText.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    int eq = line.IndexOf('='); if (eq <= 0) continue;
-                    after[line.Substring(0, eq)] = line.Substring(eq + 1);
-                }
-            }
-            if (!after.ContainsKey("COMSPEC") && !after.ContainsKey("SystemRoot")) { Log.Info("local.cmd could not be read - your own settings were not applied."); return; }
-            int n = 0;
-            foreach (var kv in after)
-            {
-                if (NeverFromLocal.Contains(kv.Key) || cmdVars.ContainsKey(kv.Key)) continue;
-                string old; if (before.TryGetValue(kv.Key, out old) && old == kv.Value) continue;
-                e[kv.Key] = kv.Value; n++;
-            }
-            foreach (var k in before.Keys) if (!after.ContainsKey(k) && !NeverFromLocal.Contains(k) && !cmdVars.ContainsKey(k)) { e[k] = null; n++; }
-            Log.Detail("local.cmd (run through cmd.exe): " + n + " setting(s) applied.");
-        }
-
         public Dictionary<string, string> LocalCmd()
         {
             var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var f = pkg.P("user", "beta", "local.cmd");
-            if (!File.Exists(f)) return d;
+            if (!File.Exists(f) || Files.IsReparsePoint(f)) return d;
             foreach (var line in File.ReadAllLines(f))
             {
                 var m = Regex.Match(line, "^\\s*set\\s+\"?([A-Za-z0-9_]+)=([^\"]*)\"?\\s*$", RegexOptions.IgnoreCase);
-                if (m.Success && !m.Groups[1].Value.Equals("PATH", StringComparison.OrdinalIgnoreCase)) d[m.Groups[1].Value] = m.Groups[2].Value.Length == 0 ? null : m.Groups[2].Value;
-                else if (line.Trim().Length > 0 && !line.TrimStart().StartsWith("rem", StringComparison.OrdinalIgnoreCase) && !line.TrimStart().StartsWith("::"))
-                    { }   // other lines (call, if ...) are run through cmd.exe at the start (GameEnv), not read here
+                if (m.Success)
+                {
+                    var k = m.Groups[1].Value;
+                    if (EnvParity.BlockedEnvVars.Contains(k)) continue;
+                    if (EnvParity.IsApprovedEnvVar(k) || k.Equals("DUSK_LOBBY", StringComparison.OrdinalIgnoreCase) || k.Equals("DUSK_PARTY", StringComparison.OrdinalIgnoreCase))
+                        d[k] = m.Groups[2].Value.Length == 0 ? null : m.Groups[2].Value;
+                }
             }
             return d;
         }
@@ -315,21 +381,64 @@ namespace DuskLauncher
             if (!File.Exists(f)) return l;
             foreach (var cn in File.ReadAllLines(f).Select(x => x.Trim().ToLowerInvariant()).Distinct())
             {
-                if (!Regex.IsMatch(cn, "^v[0-9]+$") || l.Count >= 8 || !File.Exists(pkg.P(cn, Pkg.EmulatorExe))) continue;
+                if (!Regex.IsMatch(cn, "^v[0-9]+$") || l.Count >= 8 || Pkg.FindEmulator(pkg.P(cn)) == null) continue;
                 l.Add(Tuple.Create(cn, pkg.ReadLine1(cn, "label.txt") ?? (cn + " (test)")));
             }
             return l;
         }
 
-        // ---- the start: the PyInstaller launcher with --two-instances --join <server>, environment as above ----
+        // Strict validation of SERVER endpoint: host[:port] with no whitespace, quotes, or shell metacharacters
+        public static bool IsValidServerEndpoint(string server)
+        {
+            if (string.IsNullOrEmpty(server) || server.Length > 255) return false;
+            for (int i = 0; i < server.Length; i++)
+            {
+                char c = server[i];
+                if (c <= 32 || c >= 127 || c == '"' || c == '\'' || c == '&' || c == '|' || c == ';'
+                    || c == '<' || c == '>' || c == '%' || c == '^' || c == '!' || c == '$' || c == '`' || c == '\\' || c == '/')
+                    return false;
+            }
+            string host = server;
+            int port = -1;
+            if (server.StartsWith("["))
+            {
+                int close = server.IndexOf(']');
+                if (close <= 1) return false;
+                host = server.Substring(1, close - 1);
+                IPAddress ipv6;
+                if (!IPAddress.TryParse(host, out ipv6) || ipv6.AddressFamily != AddressFamily.InterNetworkV6) return false;
+                if (close + 1 < server.Length)
+                {
+                    if (server[close + 1] != ':' || !int.TryParse(server.Substring(close + 2), out port) || port < 1 || port > 65535) return false;
+                }
+                return true;
+            }
+            int colon = server.LastIndexOf(':');
+            if (colon >= 0)
+            {
+                host = server.Substring(0, colon);
+                var pStr = server.Substring(colon + 1);
+                if (!int.TryParse(pStr, out port) || port < 1 || port > 65535) return false;
+            }
+            IPAddress ip;
+            if (IPAddress.TryParse(host, out ip) && ip.AddressFamily == AddressFamily.InterNetwork) return true;
+            return Regex.IsMatch(host, "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$");
+        }
+
+        // ---- the start: child process with strictly validated, properly quoted arguments ----
         public Process Start(Dictionary<string, string> env, string server, string client)
         {
-            // 0.3.0: no PyInstaller launcher any more (Defender: Bearfoos.B!ml) - this exe starts the game itself
-            // (GameStart, the same steps), as a child process exactly like PLAY-BETA.cmd calls it
+            if (!IsValidServerEndpoint(server)) throw new ArgumentException("Invalid server endpoint: " + server, "server");
+            if (client != null && !Regex.IsMatch(client, "^v[0-9]{1,4}$")) throw new ArgumentException("Invalid client name: " + client, "client");
             var self = Process.GetCurrentProcess().MainModule.FileName;
-            var args = "--start-game --join " + server + " --root \"" + pkg.Folder + "\"" + (client == null ? "" : " --client " + client);
+            var args = "--start-game --join \"" + server + "\" --root \"" + pkg.Folder + "\"" + (client == null ? "" : " --client \"" + client + "\"");
             var psi = new ProcessStartInfo(self, args) { UseShellExecute = false, WorkingDirectory = pkg.Folder };
-            foreach (var kv in env) { if (kv.Value == null) psi.EnvironmentVariables.Remove(kv.Key); else psi.EnvironmentVariables[kv.Key] = kv.Value; }
+            foreach (var kv in env)
+            {
+                if (!EnvParity.IsApprovedEnvVar(kv.Key)) continue;
+                if (kv.Value == null) psi.EnvironmentVariables.Remove(kv.Key);
+                else psi.EnvironmentVariables[kv.Key] = kv.Value;
+            }
             return Process.Start(psi);
         }
     }
@@ -387,10 +496,11 @@ namespace DuskLauncher
         }
     }
 
-    // ---- Authenticode: the self-update only accepts a new exe signed like the running one (when the running one is signed)
+    // ---- Authenticode: self-update requires a valid Authenticode signature with revocation checking and pinned signer identity ----
     public static class Signature
     {
         [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid action, ref WINTRUST_DATA data);
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct WINTRUST_FILE_INFO { public uint cbStruct; public string pcwszFilePath; public IntPtr hFile; public IntPtr pgKnownSubject; }
@@ -401,25 +511,102 @@ namespace DuskLauncher
             public IntPtr pFile; public uint dwStateAction; public IntPtr hWVTStateData, pwszURLReference; public uint dwProvFlags, dwUIContext; public IntPtr pSignatureSettings;
         }
         static readonly Guid GenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+        const uint WTD_UI_NONE = 2;
+        const uint WTD_REVOKE_WHOLECHAIN = 1;
+        const uint WTD_CHOICE_FILE = 1;
+        const uint WTD_STATEACTION_VERIFY = 1;
+        const uint WTD_STATEACTION_CLOSE = 2;
+        const uint WTD_REVOCATION_CHECK_CHAIN = 0x00000040;
+        const uint WTD_LIFETIME_SIGNING_FLAG = 0x00000800;
+
+        // Pinned SHA-256 hash of the expected Authenticode signing certificate's public key (SPKI / RawData).
+        // Set to your release code-signing certificate's public key SHA-256 hex (64 lowercase hex chars).
+        public static readonly string[] PinnedSignerPublicKeySha256 = new string[0];
 
         public static bool Valid(string file)
         {
+            if (string.IsNullOrEmpty(file) || !File.Exists(file)) return false;
             var fi = new WINTRUST_FILE_INFO { cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_FILE_INFO)), pcwszFilePath = file };
             var p = Marshal.AllocHGlobal(Marshal.SizeOf(fi));
+            var d = new WINTRUST_DATA
+            {
+                cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_DATA)),
+                dwUIChoice = WTD_UI_NONE,
+                fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN,
+                dwUnionChoice = WTD_CHOICE_FILE,
+                pFile = p,
+                dwStateAction = WTD_STATEACTION_VERIFY,
+                dwProvFlags = WTD_REVOCATION_CHECK_CHAIN | WTD_LIFETIME_SIGNING_FLAG,
+            };
             try
             {
                 Marshal.StructureToPtr(fi, p, false);
-                var d = new WINTRUST_DATA { cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_DATA)), dwUIChoice = 2 /* none */, dwUnionChoice = 1 /* file */, pFile = p, dwProvFlags = 0x40 /* cache only url retrieval */ };
                 return WinVerifyTrust(new IntPtr(-1), GenericVerifyV2, ref d) == 0;
             }
-            finally { Marshal.FreeHGlobal(p); }
+            finally
+            {
+                d.dwStateAction = WTD_STATEACTION_CLOSE;
+                try { WinVerifyTrust(new IntPtr(-1), GenericVerifyV2, ref d); } catch { }
+                Marshal.FreeHGlobal(p);
+            }
         }
-        static string Signer(string f) { try { return new X509Certificate2(X509Certificate.CreateFromSignedFile(f)).Subject; } catch { return null; } }
-        public static bool SameSignerOrUnsigned(string running, string candidate)
+
+        public static X509Certificate2 SignerCert(string f)
         {
-            var mine = Signer(running);
-            if (mine == null) return true;                       // unsigned prototype: the SHA-256 from the pinned manifest is the check
-            return Valid(candidate) && Signer(candidate) == mine;
+            try { return new X509Certificate2(X509Certificate.CreateFromSignedFile(f)); } catch { return null; }
+        }
+
+        public static string PublicKeySha256(X509Certificate2 cert)
+        {
+            if (cert == null) return null;
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(cert.GetPublicKey())).Replace("-", "").ToLowerInvariant();
+        }
+
+        public static string CertSha256(X509Certificate2 cert)
+        {
+            if (cert == null) return null;
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(cert.RawData)).Replace("-", "").ToLowerInvariant();
+        }
+
+        // NEVER accepts an unsigned candidate even if the running executable is unsigned.
+        // Verifies WinVerifyTrust (with chain revocation), X509Chain online revocation, and pinned signer identity (cert/key SHA-256).
+        public static bool VerifyUpdateCandidate(string running, string candidate)
+        {
+            if (!Valid(candidate)) return false;
+            using (var candCert = SignerCert(candidate))
+            {
+                if (candCert == null) return false;
+                // Defense-in-depth online revocation check via X509Chain
+                using (var chain = new X509Chain())
+                {
+                    chain.ChainPolicy.RevocationMode = X509RevocationMode.Online;
+                    chain.ChainPolicy.RevocationFlag = X509RevocationFlag.EntireChain;
+                    chain.ChainPolicy.UrlRetrievalTimeout = TimeSpan.FromSeconds(10);
+                    if (!chain.Build(candCert)) return false;
+                }
+                var candKeyHash = PublicKeySha256(candCert);
+                var candCertHash = CertSha256(candCert);
+                // If explicit pinned signer key hashes are configured, candidate MUST match one of them
+                if (PinnedSignerPublicKeySha256.Length > 0)
+                {
+                    if (!PinnedSignerPublicKeySha256.Any(h => string.Equals(h, candKeyHash, StringComparison.OrdinalIgnoreCase)
+                                                            || string.Equals(h, candCertHash, StringComparison.OrdinalIgnoreCase)))
+                        return false;
+                }
+                else
+                {
+                    // Otherwise require running exe to ALSO be signed and match its public key & cert SHA-256
+                    using (var runCert = SignerCert(running))
+                    {
+                        if (runCert == null) return false;
+                        if (!string.Equals(PublicKeySha256(runCert), candKeyHash, StringComparison.OrdinalIgnoreCase)) return false;
+                        if (!string.Equals(CertSha256(runCert), candCertHash, StringComparison.OrdinalIgnoreCase)) return false;
+                    }
+                }
+                return true;
+            }
         }
     }
 }
