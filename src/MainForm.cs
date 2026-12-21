@@ -31,6 +31,8 @@ namespace DuskLauncher
         readonly Label voiceSummary = new Label { AutoSize = false, ForeColor = Theme.Text, Font = Theme.Small, BackColor = Color.Transparent };
         readonly Label voiceSupport = new Label { AutoSize = false, ForeColor = Theme.Muted, Font = Theme.Small, BackColor = Color.Transparent };
         readonly DuskButton voiceBtn = new DuskButton { Kind = DuskButton.Style.Plain, Text = "Voice && Audio settings...", Font = Theme.Body };
+        readonly CheckBox diagUploadOptIn = new CheckBox { Text = "Allow diagnostic log uploads (opt-in, excludes crash dumps)", ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = true, BackColor = Color.Transparent };
+        readonly LinkLabel previewLogsLink = new LinkLabel { Text = "Preview logs...", AutoSize = true, LinkColor = Theme.GoldDim, ActiveLinkColor = Theme.Gold, LinkBehavior = LinkBehavior.HoverUnderline, Font = Theme.Small, BackColor = Color.Transparent };
         CheckinResult last;
         volatile bool busy, gameRunning;
 
@@ -46,12 +48,15 @@ namespace DuskLauncher
         readonly ComboBox version = new ComboBox();
         readonly FlowLayoutPanel news = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Theme.Panel, Padding = new Padding(10, 8, 6, 6) };
         readonly FlowLayoutPanel checks = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Panel, Padding = new Padding(10, 8, 6, 6) };
-        // first start
-        readonly TextBox code = new TextBox { Width = 320 };
-        readonly TextBox uname = new TextBox { Width = 320, Visible = false };
-        readonly Label unameLbl = new Label { Text = "This code lets you pick the name other players will see (letters, digits, - or _):", AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Visible = false };
+        // first start (defaults to no-code guest connect; optional toggle for Discord invite codes)
+        bool useInviteCode;
+        readonly Label welcomePrompt = new Label { AutoSize = true, ForeColor = Theme.Text };
+        readonly TextBox code = new TextBox { Width = 320, Visible = false };
+        readonly TextBox uname = new TextBox { Width = 320, Visible = true };
+        readonly Label unameLbl = new Label { Text = "Player name (optional — leave blank for a guest name; letters, digits, - or _):", AutoSize = true, ForeColor = Theme.Muted, Font = Theme.Small, Visible = true };
         readonly Label welcomeErr = new Label { AutoSize = false, Width = 520, Height = 40, ForeColor = Theme.Bad, Font = Theme.Body };
-        readonly DuskButton redeem = new DuskButton { Kind = DuskButton.Style.Play, Text = "CONTINUE", Font = Theme.Heading, Size = new Size(160, 42) };
+        readonly DuskButton redeem = new DuskButton { Kind = DuskButton.Style.Play, Text = "CONNECT", Font = Theme.Heading, Size = new Size(160, 42) };
+        readonly LinkLabel modeToggle = new LinkLabel { Text = "Have an invite code?", AutoSize = true, LinkColor = Theme.Gold, ActiveLinkColor = Theme.Text, Font = Theme.Small, BackColor = Color.Transparent };
 
         public MainForm(Options o)
         {
@@ -120,6 +125,15 @@ namespace DuskLauncher
             voiceSupport.SetBounds(28, 174, 500, 20);
             voiceBtn.SetBounds(28, 200, 220, 32);
             voiceBtn.Click += (s, e) => OpenVoice();
+            diagUploadOptIn.Location = new Point(28, 246);
+            diagUploadOptIn.Checked = LogPoller.DiagnosticUploadEnabled(pkg);
+            diagUploadOptIn.CheckedChanged += (s, e) =>
+            {
+                try { LogPoller.SetDiagnosticUploadEnabled(pkg, diagUploadOptIn.Checked); Log.Info("Diagnostic log uploads: " + (diagUploadOptIn.Checked ? "enabled (opt-in, crash dumps excluded)." : "disabled.")); }
+                catch (Exception ex) { Log.Detail("Could not save log upload preference: " + ex.Message); }
+            };
+            previewLogsLink.Location = new Point(28, 270);
+            previewLogsLink.LinkClicked += (s, e) => PreviewLogs(false);
             var lobbyNote = new Label { Text = "Playing with friends? Lobbies and parties are joined in the game.", ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = true, BackColor = Color.Transparent, Location = new Point(28, 300) };
             version.SelectedIndexChanged += (s, e) => ShowVoice();
             Theme.Style(version); version.DrawMode = DrawMode.OwnerDrawFixed; version.ItemHeight = Dpi.I(22);
@@ -136,7 +150,7 @@ namespace DuskLauncher
             news.SetBounds(560, 44, 312, 170);
             var l4 = Theme.Section("Ready to play"); l4.Location = new Point(560, 228);
             checks.SetBounds(560, 254, 312, 140);
-            main.Controls.AddRange(new Control[] { l0, version, vhint, l1, voiceSummary, voiceSupport, voiceBtn, lobbyNote, l3, news, l4, checks });
+            main.Controls.AddRange(new Control[] { l0, version, vhint, l1, voiceSummary, voiceSupport, voiceBtn, diagUploadOptIn, previewLogsLink, lobbyNote, l3, news, l4, checks });
         }
 
         void SetArt()
@@ -165,13 +179,60 @@ namespace DuskLauncher
             var vs = VoiceSettings.Load(pkg);
             voiceSummary.Text = vs.Saved ? vs.Summary() : "Not set yet: the game uses its own defaults (Windows default devices, push-to-talk B).";
             var it = version.SelectedItem as VersionItem;
-            var exe = it == null || it.Client == null ? pkg.P(Pkg.EmulatorExe) : pkg.P(it.Client, Pkg.EmulatorExe);
+            var exe = it == null || it.Client == null ? (Pkg.FindEmulator(pkg.Folder) ?? pkg.P(Pkg.EmulatorExe)) : (Pkg.FindEmulator(pkg.P(it.Client)) ?? pkg.P(it.Client, Pkg.EmulatorExe));
             voiceSupport.Text = "";
             System.Threading.Tasks.Task.Run(() =>
             {
                 var has = VoiceSettings.ClientHasVoice(exe);
                 Ui(() => voiceSupport.Text = has == null ? "" : has.Value ? "This version has voice chat." : "This version has no voice chat yet - the settings wait for one that has.");
             });
+        }
+
+        // Preview scrubbed diagnostic logs and optionally confirm upload
+        bool PreviewLogs(bool confirmMode, List<Tuple<string, string>> items = null)
+        {
+            string runName = null;
+            if (items == null) items = LogPoller.CollectScrubbedLogs(pkg, signin != null ? signin.Pass : null, null, out runName);
+            var sb = new System.Text.StringBuilder();
+            if (items.Count == 0)
+            {
+                sb.AppendLine("No allowlisted diagnostic log files found yet.");
+            }
+            else
+            {
+                sb.AppendLine("Files included (crash dumps .dmp are NEVER collected):");
+                foreach (var it in items) sb.AppendLine("  - " + it.Item1 + " (" + it.Item2.Length + " chars, scrubbed)");
+                sb.AppendLine();
+                foreach (var it in items)
+                {
+                    sb.AppendLine("=== " + it.Item1 + " ===");
+                    var snippet = it.Item2.Length > 4000 ? it.Item2.Substring(it.Item2.Length - 4000) : it.Item2;
+                    sb.AppendLine(snippet);
+                    sb.AppendLine();
+                }
+            }
+            bool approved = false;
+            Action show = () =>
+            {
+                using (var dlg = new Form { Text = confirmMode ? "Confirm diagnostic log upload" : "Diagnostic log preview", Size = new Size(680, 480), StartPosition = FormStartPosition.CenterParent, BackColor = Theme.Bg, ForeColor = Theme.Text })
+                {
+                    var tb = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, Dock = DockStyle.Fill, Font = new Font("Consolas", 9f), BackColor = Theme.Panel, ForeColor = Theme.Text, Text = sb.ToString() };
+                    var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8), BackColor = Theme.Bg };
+                    var closeBtn = new Button { Text = confirmMode ? "Cancel" : "Close", DialogResult = DialogResult.Cancel, AutoSize = true };
+                    bar.Controls.Add(closeBtn);
+                    if (confirmMode)
+                    {
+                        var sendBtn = new Button { Text = "Send scrubbed logs", DialogResult = DialogResult.OK, AutoSize = true };
+                        bar.Controls.Add(sendBtn);
+                        dlg.AcceptButton = sendBtn;
+                    }
+                    dlg.CancelButton = closeBtn;
+                    dlg.Controls.Add(tb); dlg.Controls.Add(bar);
+                    approved = dlg.ShowDialog(this) == DialogResult.OK;
+                }
+            };
+            if (InvokeRequired) { try { Invoke(show); } catch { approved = false; } } else show();
+            return approved;
         }
         void OpenVoice()
         {
@@ -191,13 +252,16 @@ namespace DuskLauncher
         {
             int y = 34;
             var h = new Label { Text = "Welcome, Bloodsworn.", Font = Theme.Big, ForeColor = Theme.Gold, AutoSize = true, Location = new Point(190, y) };
-            var t = new Label { Text = "Type the invite code you were given (for example DUSK-ABCD-EFGH-JKMN).", AutoSize = true, ForeColor = Theme.Text, Location = new Point(190, y + 44) };
+            welcomePrompt.Text = "No invite code required — pick a player name and connect straight to the server.";
+            welcomePrompt.Location = new Point(190, y + 44);
             Theme.Style(code); code.Font = new Font("Consolas", Dpi.Pt(14f)); code.CharacterCasing = CharacterCasing.Upper; code.Location = new Point(190, y + 76);
-            unameLbl.Location = new Point(190, y + 122);
-            Theme.Style(uname); uname.Font = new Font("Consolas", Dpi.Pt(13f)); uname.CharacterCasing = CharacterCasing.Lower; uname.Location = new Point(190, y + 144);
+            unameLbl.Location = new Point(190, y + 74);
+            Theme.Style(uname); uname.Font = new Font("Consolas", Dpi.Pt(13f)); uname.CharacterCasing = CharacterCasing.Lower; uname.Location = new Point(190, y + 98);
             welcomeErr.Location = new Point(190, y + 188);
             redeem.Location = new Point(190, y + 232);
+            modeToggle.Location = new Point(370, y + 244);
             redeem.Click += (s, e) => OnRedeem();
+            modeToggle.Click += (s, e) => ToggleWelcomeMode(!useInviteCode);
             code.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; OnRedeem(); } };
             uname.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; OnRedeem(); } };
             var fine = new Label
@@ -206,7 +270,37 @@ namespace DuskLauncher
                        "You need your OWN copy of the game and your OWN prod.keys / title.keys; nothing of that is downloaded.",
                 AutoSize = false, Size = new Size(540, 60), ForeColor = Theme.Muted, Font = Theme.Small, Location = new Point(190, y + 300)
             };
-            welcome.Controls.AddRange(new Control[] { h, t, code, unameLbl, uname, welcomeErr, redeem, fine });
+            welcome.Controls.AddRange(new Control[] { h, welcomePrompt, code, unameLbl, uname, welcomeErr, redeem, modeToggle, fine });
+        }
+
+        void ToggleWelcomeMode(bool inviteMode)
+        {
+            useInviteCode = inviteMode;
+            welcomeErr.Text = "";
+            if (inviteMode)
+            {
+                welcomePrompt.Text = "Type the invite code you were given (for example DUSK-ABCD-EFGH-JKMN).";
+                code.Visible = true;
+                unameLbl.Text = "This code lets you pick the name other players will see (letters, digits, - or _):";
+                unameLbl.Location = new Point(Dpi.I(190), Dpi.I(34 + 122));
+                uname.Location = new Point(Dpi.I(190), Dpi.I(34 + 144));
+                unameLbl.Visible = uname.Visible = false;
+                redeem.Text = "CONTINUE";
+                modeToggle.Text = "Connect without a code";
+                code.Focus();
+            }
+            else
+            {
+                welcomePrompt.Text = "No invite code required — pick a player name and connect straight to the server.";
+                code.Visible = false;
+                unameLbl.Text = "Player name (optional — leave blank for a guest name; letters, digits, - or _):";
+                unameLbl.Location = new Point(Dpi.I(190), Dpi.I(34 + 74));
+                uname.Location = new Point(Dpi.I(190), Dpi.I(34 + 98));
+                unameLbl.Visible = uname.Visible = true;
+                redeem.Text = "CONNECT";
+                modeToggle.Text = "Have an invite code?";
+                uname.Focus();
+            }
         }
 
         void ShowWelcome(bool on) { Ui(() => { welcome.Visible = on; main.Visible = !on; play.Visible = !on; if (on) welcome.BringToFront(); }); }
@@ -227,6 +321,7 @@ namespace DuskLauncher
             var rows = new List<Tuple<string, Check, Action, string>>
             {
                 Tuple.Create("Game files", launch.Package(), (Action)null, (string)null),
+                Tuple.Create("Online plugin", launch.OnlinePlugin(), (Action)null, (string)null),
                 Tuple.Create("Your game", launch.Game(), (Action)PickGame, "Choose..."),
                 Tuple.Create("Your keys", launch.Keys(), (Action)(() => OpenFolder(pkg.P("user", "keys"))), "Open folder"),
                 Tuple.Create("Folder path", launch.PathLength(), (Action)null, (string)null),
@@ -287,8 +382,10 @@ namespace DuskLauncher
             {
                 Directory.CreateDirectory(pkg.UserBeta);
                 Log.File = pkg.P("user", "beta", "launcher.log");
+#if DEBUG || SELFTEST
                 if (opt.Mock) api = new MockApi(pkg);
                 else
+#endif
                 {
                     if (!File.Exists(pkg.CaPem)) { Log.Info("beta\\beta_ca.pem is missing - the package is incomplete."); return; }
                     api = new BetaHttps(pkg.CaPem);
@@ -340,7 +437,8 @@ namespace DuskLauncher
             }
             banner.Right2 = "Release " + pkg.Release; Ui(() => banner.Invalidate());
             ShowNews();
-            Log.Info("Ready. Press PLAY.");
+            bool ready = launch.Package().Ok && launch.OnlinePlugin().Ok && launch.Game().Ok && launch.Keys().Ok;
+            Log.Info(ready ? "Ready. Press PLAY." : "Finish the setup checks on the right, then press PLAY.");
         }
 
         void ShowNews()
@@ -350,25 +448,34 @@ namespace DuskLauncher
             if (last.UpdateRequired != null) n.Add(Tuple.Create("This package must update to release " + last.UpdateRequired + " before it can join matches.", Theme.Bad));
             n.Add(Tuple.Create("Signed in as " + last.Name + " - valid for " + last.Hours.ToString("0") + " hours from this internet connection.", Theme.Text));
             n.Add(Tuple.Create("Release " + pkg.Release + (launch.TestClients().Count > 0 ? "; test clients for your pass are in the Version list." : "."), Theme.Text));
-            n.Add(Tuple.Create("While you play, the organiser can ask for a copy of your log; the game keeps running.", Theme.Muted));
+            n.Add(Tuple.Create("Diagnostic log uploads are off by default (opt-in only; crash dumps are never uploaded).", Theme.Muted));
             SetNews(n);
         }
 
         void OnRedeem()
         {
             if (busy) return;
-            var c = code.Text.Trim(); var u = uname.Visible ? uname.Text.Trim().ToLowerInvariant() : null;
-            if (c.Length == 0) { welcomeErr.Text = "No code typed."; return; }
-            if (u != null && !Signin.ValidName(u)) { welcomeErr.Text = "Use 1-24 letters, digits, - or _ (start with a letter or digit), no spaces."; return; }
-            busy = true; welcomeErr.Text = ""; redeem.Enabled = false;
+            bool invite = useInviteCode;
+            var c = code.Text.Trim();
+            var u = uname.Visible ? uname.Text.Trim().ToLowerInvariant() : null;
+            if (invite)
+            {
+                if (c.Length == 0) { welcomeErr.Text = "No code typed."; return; }
+                if (u != null && !Signin.ValidName(u)) { welcomeErr.Text = "Use 1-24 letters, digits, - or _ (start with a letter or digit), no spaces."; return; }
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(u) && !Signin.ValidName(u)) { welcomeErr.Text = "Use 1-24 letters, digits, - or _ (start with a letter or digit), no spaces."; return; }
+            }
+            busy = true; welcomeErr.Text = ""; redeem.Enabled = false; modeToggle.Enabled = false;
             Task.Run(() =>
             {
                 try
                 {
-                    var r = signin.Redeem(c, u);
+                    var r = invite ? signin.Redeem(c, u) : signin.Guest(u);
                     if (r.NeedName)
                     {
-                        Ui(() => { unameLbl.Visible = uname.Visible = true; welcomeErr.Text = r.Error != null ? "Not accepted: " + r.Error + " (your code is not used up)." : ""; uname.Focus(); });
+                        Ui(() => { unameLbl.Visible = uname.Visible = true; welcomeErr.Text = r.Error != null ? "Not accepted: " + r.Error + (invite ? " (your code is not used up)." : "") : ""; uname.Focus(); });
                         return;
                     }
                     if (!r.Ok) { Ui(() => welcomeErr.Text = "Not accepted: " + r.Error); return; }
@@ -378,7 +485,7 @@ namespace DuskLauncher
                     busy = true; SignedIn();
                 }
                 catch (Exception ex) { Ui(() => welcomeErr.Text = ex.Message); }
-                finally { busy = false; Ui(() => redeem.Enabled = true); if (signin.Pass != null) { SetChecks(); FillVersions(); } }
+                finally { busy = false; Ui(() => { redeem.Enabled = true; modeToggle.Enabled = true; }); if (signin.Pass != null) { SetChecks(); FillVersions(); } }
             });
         }
 
@@ -411,7 +518,16 @@ namespace DuskLauncher
             env["DUSK_LOBBY"] = null; env["DUSK_PARTY"] = null;
             env["DUSK_GAME"] = Launch.GameMain(game);
             var voice = VoiceSettings.Load(pkg);
-            var clientExe = client == null ? pkg.P(Pkg.EmulatorExe) : pkg.P(client, Pkg.EmulatorExe);
+            var clientExe = client == null ? (Pkg.FindEmulator(pkg.Folder) ?? pkg.P(Pkg.EmulatorExe)) : (Pkg.FindEmulator(pkg.P(client)) ?? pkg.P(client, Pkg.EmulatorExe));
+            var pluginDll = (client != null ? Pkg.FindPluginDll(pkg.P(client)) : null) ?? Pkg.FindPluginDll(pkg.Folder);
+            if (pluginDll == null)
+            {
+                var errMsg = "Required online plugin (" + Pkg.PluginDll + ") is missing. Place " + Pkg.PluginDll + " next to " + Path.GetFileName(clientExe) + " in your beta folder and try again.";
+                Log.Info("Not started: " + errMsg);
+                if (!opt.DryRun && opt.ShotsDir == null)
+                    Ui(() => MessageBox.Show(this, errMsg, "Duskbloods", MessageBoxButtons.OK, MessageBoxIcon.Error));
+                return;
+            }
             voice.AddEnv(env, VoiceSettings.ClientReadsVoiceIni(clientExe) == true);
             string share; env.TryGetValue("EDEN_NX2_DUSK_SHARE", out share);
             var badShare = string.IsNullOrEmpty(share) || System.Text.RegularExpressions.Regex.IsMatch(share, "^net://:|^net://$|^net:///");
@@ -441,7 +557,8 @@ namespace DuskLauncher
                 using (var p = launch.Start(env, joinServer, client))
                 using (var stop = new CancellationTokenSource())
                 {
-                    var poller = new LogPoller(pkg, api, signin.Pass);
+                    var poller = new LogPoller(pkg, api, signin.Pass, lan);
+                    poller.ConfirmUpload = items => PreviewLogs(true, items);
                     poller.Sent += t => Log.Info(t);
                     var pt = Task.Run(() => poller.Run(stop.Token));
                     p.WaitForExit();
@@ -451,8 +568,9 @@ namespace DuskLauncher
                 Log.Info("Game closed. Press PLAY to play again.");
                 if (LogPoller.SessionUploadWanted(pkg))
                 {
-                    var up = new LogPoller(pkg, api, signin.Pass);
-                    Task.Run(() => { if (up.UploadSession()) Log.Info("This session's log was sent to the organiser (you asked for that: user\\beta\\log_upload_on.txt)."); });
+                    var up = new LogPoller(pkg, api, signin.Pass, lan);
+                    up.ConfirmUpload = items => PreviewLogs(true, items);
+                    Task.Run(() => { if (up.UploadSession()) Log.Info("This session's scrubbed log was sent (opt-in enabled; crash dumps excluded)."); });
                 }
             }
             finally { launch.RestorePki(); }
@@ -492,10 +610,11 @@ namespace DuskLauncher
 
         static void OpenFolder(string f) { Directory.CreateDirectory(f); Process.Start("explorer.exe", "\"" + f + "\""); }
 
-        // ---------------- screenshots of the prototype (mock mode only) ----------------
-        // this window only, as Windows shows it (PrintWindow with full content, like the harness' per-window pictures);
-        // DrawToBitmap left transparent holes top right that are not on screen. Fallback: DrawToBitmap.
-        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+#if DEBUG || SELFTEST
+        // ---------------- screenshots of the prototype (mock / selftest builds only) ----------------
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+        static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
         public void Shot(string file)
         {
             Refresh(); Application.DoEvents();
@@ -532,12 +651,13 @@ namespace DuskLauncher
             version.SelectedIndex = 0;
             OnPlayDrySync(); ShowDetails(true); Application.DoEvents(); Shot(Path.Combine(dir, "3_play_simulated_details.png"));
             ShowDetails(false);
-            progress.Value = 0.42; status.Text = "Package: updating 3 file(s), 212.4 MB...  eglantine-netpatch.exe"; play.Enabled = false; Application.DoEvents();
+            progress.Value = 0.42; status.Text = "Package: updating 3 file(s), 212.4 MB...  lichii.exe"; play.Enabled = false; Application.DoEvents();
             Shot(Path.Combine(dir, "4_updating.png"));
             progress.Value = -1; ShowWelcome(true); Application.DoEvents(); Shot(Path.Combine(dir, "5_first_start_code.png"));
             unameLbl.Visible = uname.Visible = true; code.Text = "DUSK-ABCD-EFGH-JKMN"; uname.Text = "nightwalker"; Application.DoEvents();
             Shot(Path.Combine(dir, "6_first_start_name.png"));
         }
         void OnPlayDrySync() { PlayFlow(null, version.SelectedItem.ToString()); Application.DoEvents(); }
+#endif
     }
 }

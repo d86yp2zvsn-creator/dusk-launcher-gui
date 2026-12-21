@@ -4,7 +4,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 
 namespace DuskLauncher
@@ -101,6 +103,25 @@ namespace DuskLauncher
             res.Ok = true; res.Name = J.Str(r.Json, "name");
             return res;
         }
+        public RedeemResult Guest(string username)
+        {
+            var body = new Dictionary<string, object>();
+            if (!string.IsNullOrEmpty(username)) body["username"] = username.Trim();
+            var r = api.Post("/guest", body);
+            var res = new RedeemResult();
+            if ((r.Status == 409 || r.Status == 400) && J.Str(r.Json, "need") == "username")
+            { res.NeedName = true; res.Error = J.Str(r.Json, "error"); return res; }
+            if (!r.Ok)
+            {
+                res.Error = r.Status == 0 ? "The beta server did not answer. Check your internet connection and try again."
+                          : (J.Str(r.Json, "error") ?? ("answer " + r.Status));
+                return res;
+            }
+            Files.WritePrivate(pkg.PassFile, J.Str(r.Json, "pass"));
+            File.WriteAllText(pkg.NameFile, J.Str(r.Json, "name"));
+            res.Ok = true; res.Name = J.Str(r.Json, "name");
+            return res;
+        }
         public static bool ValidName(string n) { return Regex.IsMatch(n ?? "", "^[a-z0-9][a-z0-9_-]{0,23}$"); }
         public static bool ValidLobby(string c) { return Regex.IsMatch(c ?? "", "^[A-Z0-9]{4,8}$"); }
 
@@ -153,20 +174,97 @@ namespace DuskLauncher
             if (pickRelay) PickRelay(J.List(reply, "relays"));
         }
 
+        // Reject loopback, RFC1918 private, link-local, CGNAT, ULA, multicast, broadcast, unspecified, and reserved IP ranges.
+        public static bool IsPublicRoutableIp(string addr, bool allowDocRangesForMock = false)
+        {
+            IPAddress ip;
+            if (string.IsNullOrWhiteSpace(addr) || !IPAddress.TryParse(addr.Trim(), out ip)) return false;
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (IPAddress.IsLoopback(ip) || IPAddress.Any.Equals(ip) || IPAddress.IPv6Any.Equals(ip) || IPAddress.Broadcast.Equals(ip)) return false;
+
+            if (ip.AddressFamily == AddressFamily.InterNetwork)
+            {
+                var b = ip.GetAddressBytes();
+                if (b[0] == 0) return false;                                     // 0.0.0.0/8 (this network)
+                if (b[0] == 10) return false;                                    // 10.0.0.0/8 (RFC1918)
+                if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return false;      // 100.64.0.0/10 (CGNAT RFC6598)
+                if (b[0] == 127) return false;                                   // 127.0.0.0/8 (loopback)
+                if (b[0] == 169 && b[1] == 254) return false;                    // 169.254.0.0/16 (link-local)
+                if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return false;       // 172.16.0.0/12 (RFC1918)
+                if (b[0] == 192 && b[1] == 168) return false;                    // 192.168.0.0/16 (RFC1918)
+                if (b[0] == 192 && b[1] == 0 && b[2] == 0) return false;         // 192.0.0.0/24 (IETF protocol)
+                if (!allowDocRangesForMock)
+                {
+                    if (b[0] == 192 && b[1] == 0 && b[2] == 2) return false;     // 192.0.2.0/24 (TEST-NET-1)
+                    if (b[0] == 198 && b[1] == 51 && b[2] == 100) return false;  // 198.51.100.0/24 (TEST-NET-2)
+                    if (b[0] == 203 && b[1] == 0 && b[2] == 113) return false;   // 203.0.113.0/24 (TEST-NET-3)
+                }
+                if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) return false;     // 198.18.0.0/15 (benchmark)
+                if (b[0] >= 224) return false;                                   // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+                return true;
+            }
+            if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                if (ip.IsIPv6LinkLocal || ip.IsIPv6Multicast || ip.IsIPv6SiteLocal || ip.IsIPv6Teredo) return false;
+                var b = ip.GetAddressBytes();
+                if ((b[0] & 0xfe) == 0xfc) return false;                         // fc00::/7 (ULA)
+                if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return false;         // fe80::/10 (link-local)
+                if (b[0] == 0xff) return false;                                  // ff00::/8 (multicast)
+                if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return false; // 2001:db8::/32 (doc)
+                return true;
+            }
+            return false;
+        }
+
+        // Approved service endpoints for relay pings: addresses listed in beta\relays.txt, optional beta\approved_relays.txt, and active front door
+        HashSet<string> ApprovedRelayHosts()
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (api != null && api.Door != null && !string.IsNullOrEmpty(api.Door.Addr)) set.Add(api.Door.Addr);
+            foreach (var fd in FrontDoors()) set.Add(fd.Addr);
+            var af = pkg.P("beta", "approved_relays.txt");
+            if (File.Exists(af) && Files.ValidatePathNoReparse(pkg.Folder, af))
+            {
+                foreach (var line in File.ReadAllLines(af))
+                {
+                    var t = line.Trim();
+                    if (t.Length == 0 || t.StartsWith("#")) continue;
+                    var w = Regex.Split(t, @"\s+");
+                    if (w.Length > 0 && w[0].Length > 0) set.Add(w[0]);
+                }
+            }
+            return set;
+        }
+
+        public static bool IsAllowedPingTarget(string addr, HashSet<string> approvedHosts, bool allowDocRangesForMock = false)
+        {
+            if (!IsPublicRoutableIp(addr, allowDocRangesForMock)) return false;
+            if (approvedHosts == null || approvedHosts.Count == 0) return false;
+            return approvedHosts.Contains(addr.Trim());
+        }
+
         // fastest relay by median of 5 pings, unless < 10 ms better than the first entry (the match server itself)
         void PickRelay(List<object> relays)
         {
             var relayFile = pkg.P("user", "beta", "relay.txt");
             if (File.Exists(relayFile)) File.Delete(relayFile);
             if (relays.Count == 0) return;
+            var approved = ApprovedRelayHosts();
             var rows = new List<Tuple<string, string, int, string, int, int>>(); // name addr port id ms ok
+            const int MaxRelays = 16;
             using (var ping = new Ping())
                 foreach (var o in relays)
                 {
+                    if (rows.Count >= MaxRelays) break;
                     var rl = o as Dictionary<string, object>; if (rl == null) continue;
                     string addr = J.Str(rl, "address"); if (string.IsNullOrEmpty(addr)) addr = api.Door.Addr;
                     string id = J.Str(rl, "server_id") ?? ""; int port = J.Int(rl, "port");
                     if (!Ipv4.IsMatch(addr) || !Regex.IsMatch(id, "^str:[A-Za-z0-9_.-]{1,64}$") || port < 1 || port > 65535) continue;
+                    if (!IsAllowedPingTarget(addr, approved, SkipPing))
+                    {
+                        Log.Detail("Relay ping skipped for unapproved or non-public address.");
+                        continue;
+                    }
                     var times = new List<int>();
                     if (!SkipPing)
                         for (int k = 0; k < 5; k++) { try { var p = ping.Send(addr, 1000); if (p.Status == IPStatus.Success) times.Add((int)p.RoundtripTime); } catch { } }

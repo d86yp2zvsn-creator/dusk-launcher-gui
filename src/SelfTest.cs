@@ -334,6 +334,11 @@ namespace DuskLauncher
             File.Delete(pkg.PassFile);
             var r1 = si.Redeem("DUSK-AAAA-BBBB-CCCC", null);
             T("redeem without name -> NeedName, code not used", r1.NeedName && !File.Exists(pkg.PassFile));
+            var g1 = si.Guest("taken");
+            T("guest: taken name -> NeedName, no pass written", g1.NeedName && !File.Exists(pkg.PassFile));
+            var g2 = si.Guest("");
+            T("guest: blank name -> auto guest pass saved", g2.Ok && g2.Name == "guest-mock01" && File.ReadAllText(pkg.PassFile) == "mock-guest-0000");
+            File.Delete(pkg.PassFile);
             var r2 = si.Redeem("DUSK-AAAA-BBBB-CCCC", "nightwalker");
             T("redeem with name -> pass saved", r2.Ok && File.ReadAllText(pkg.PassFile) == "mock-pass-0000");
             var acl = File.GetAccessControl(pkg.PassFile);

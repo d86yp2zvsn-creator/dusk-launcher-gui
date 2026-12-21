@@ -1,8 +1,10 @@
+#if DEBUG || SELFTEST
 // Mock.cs - an in-process stand-in for the beta front door (prototype screenshots + self-test). Talks to nobody.
 // Addresses are documentation addresses (192.0.2.x, RFC 5737).
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace DuskLauncher
@@ -20,6 +22,22 @@ namespace DuskLauncher
         public string PartyMode, PartyFill = "closed";
         public Dictionary<string, object> LastPartyChoice;
         public List<string> Uploads = new List<string>();
+        public bool SignManifests = true;
+        static readonly RSACryptoServiceProvider TestSigner;
+
+        static MockApi()
+        {
+            TestSigner = new RSACryptoServiceProvider(2048);
+            TestSigner.PersistKeyInCsp = false;
+            ManifestSignature.TestPublicKeyXml = TestSigner.ToXmlString(false);
+        }
+
+        public static void SignManifest(Dictionary<string, object> manifest, string kind, string channel)
+        {
+            var payload = ManifestSignature.CanonicalPayload(manifest, kind, channel);
+            using (var sha = SHA256.Create())
+                manifest["signature"] = Convert.ToBase64String(TestSigner.SignData(payload, sha));
+        }
 
         void AddParty(Dictionary<string, object> rep, Dictionary<string, object> body)
         {
@@ -41,10 +59,17 @@ namespace DuskLauncher
             Calls.Add("POST " + path);
             switch (path)
             {
-                case "/starter/manifest": return R(200, new Dictionary<string, object> { { "ok", true }, { "files", new Dictionary<string, object>() } });
+                case "/starter/manifest":
+                    var sm = new Dictionary<string, object> { { "ok", true }, { "files", new Dictionary<string, object>() } };
+                    if (SignManifests) SignManifest(sm, "starter", null);
+                    return R(200, sm);
                 case "/redeem":
                     if (!body.ContainsKey("username")) return R(409, new Dictionary<string, object> { { "ok", false }, { "need", "username" }, { "error", "pick a name" } });
                     return R(200, new Dictionary<string, object> { { "ok", true }, { "pass", "mock-pass-0000" }, { "name", Convert.ToString(body["username"]) } });
+                case "/guest":
+                    var gu = body.ContainsKey("username") ? Convert.ToString(body["username"]) : "";
+                    if (gu == "taken") return R(409, new Dictionary<string, object> { { "ok", false }, { "need", "username" }, { "error", "name taken, pick another" } });
+                    return R(200, new Dictionary<string, object> { { "ok", true }, { "pass", "mock-guest-0000" }, { "name", string.IsNullOrEmpty(gu) ? "guest-mock01" : gu }, { "guest", true } });
                 case "/checkin":
                     Lobby = Convert.ToString(body["lobby"]);
                     var rep = new Dictionary<string, object> { { "ok", true }, { "name", "nightwalker" }, { "hours", 12 }, { "channels", new object[] { "testers", "v42" } },
@@ -65,7 +90,9 @@ namespace DuskLauncher
                 case "/update/manifest":
                     var files = new Dictionary<string, object>();
                     foreach (var kv in ChannelFiles) files[kv.Key] = new Dictionary<string, object> { { "sha256", Sha(kv.Value) }, { "size", kv.Value.Length } };
-                    return R(200, new Dictionary<string, object> { { "ok", true }, { "files", files }, { "removed", Removed.ToArray() } });
+                    var um = new Dictionary<string, object> { { "ok", true }, { "files", files }, { "removed", Removed.ToArray() } };
+                    if (SignManifests) SignManifest(um, "channel", J.Str(body, "channel"));
+                    return R(200, um);
                 default: return R(200, new Dictionary<string, object> { { "ok", true } });
             }
         }
@@ -91,6 +118,7 @@ namespace DuskLauncher
             w("beta\\channel.txt", "testers"); w("beta\\release.txt", "T21"); w("beta\\relays.txt", "192.0.2.1 18443\r\n"); w("beta\\host_share.txt", "27030 lab");
             w("beta\\ca.der", "dummy"); w("beta\\server_id.txt", "str:mock-a");
             w(Pkg.LauncherExe, "dummy - not a program");
+            w(Pkg.EmulatorExe, "dummy"); w(Pkg.PluginDll, "dummy");
             w("user\\keys\\prod.keys", "dummy"); w("game\\THE DUSKBLOODS NETWORK TEST VER\\base\\exefs\\main", "dummy");
             w("user\\beta\\game.txt", Path.Combine(d, "game\\THE DUSKBLOODS NETWORK TEST VER"));
             w("v42\\" + Pkg.EmulatorExe, "dummy"); w("v42\\label.txt", "v4.2 perf T21p (test client)");
@@ -100,3 +128,4 @@ namespace DuskLauncher
         }
     }
 }
+#endif
