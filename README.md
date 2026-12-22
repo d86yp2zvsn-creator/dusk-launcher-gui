@@ -2,7 +2,7 @@
 
 Source of `Duskbloods.exe`, the launcher for Duskbloods Online. **Players: download [Duskbloods-Online-Starter.zip](https://github.com/d86yp2zvsn-creator/lichii-dusk/releases/download/duskbloods-online-latest/Duskbloods-Online-Starter.zip), not this source.**
 
-It signs you in as a guest, downloads the emulator and updates (each list of files is signed and checked), checks your setup and starts the game. It contains no game, keys or firmware.
+It signs you in as a guest, downloads the emulator and updates (each list of files is signed and checked), checks your setup and starts the game. It contains no game, keys or firmware. The emulator it downloads is based on [Lichii-Dusk](https://github.com/BuildCraft-Team/lichii-dusk).
 
 ## Developer notes
 
