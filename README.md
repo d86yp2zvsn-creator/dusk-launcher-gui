@@ -1,4 +1,10 @@
-# dusk-launcher-gui (PROTOTYPE, 2026-11-27 - not shipped)
+# Duskbloods launcher
+
+Source of `Duskbloods.exe`, the launcher for Duskbloods Online. **Players: download [Duskbloods-Online-Starter.zip](https://github.com/d86yp2zvsn-creator/lichii-dusk/releases/download/duskbloods-online-latest/Duskbloods-Online-Starter.zip), not this source.**
+
+It signs you in as a guest, downloads the emulator and updates (each list of files is signed and checked), checks your setup and starts the game. It contains no game, keys or firmware.
+
+## Developer notes
 
 `Duskbloods.exe`: a Windows GUI that does what `PLAY-BETA.cmd` + `beta\beta_signin.ps1` + `beta\starter_update.ps1` +
 `beta\log_poll.ps1` + `beta\set_name.ps1` do today, in one ~100 KB .NET Framework 4.8 WinForms exe (every Windows 10 / 11
