@@ -1,0 +1,2 @@
+# the exe embeds this file: fixed line ends keep the build byte-identical
+app.manifest text eol=lf
