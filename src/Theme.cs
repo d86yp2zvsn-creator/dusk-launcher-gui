@@ -49,7 +49,7 @@ namespace DuskLauncher
         public static Label Section(string t) { return new Label { UseMnemonic = false, Text = t.ToUpperInvariant(), ForeColor = GoldDim, Font = Heading, AutoSize = true }; }
         public static DuskButton SmallButton(string t) { return new DuskButton { Text = t, Kind = DuskButton.Style.Plain, Size = new Size(110, 28), Font = Small }; }
 
-        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);
+        [DllImport("dwmapi.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);
         public static void DarkTitleBar(Form f)
         {
             try { int on = 1; if (DwmSetWindowAttribute(f.Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(f.Handle, 19, ref on, 4); } catch { }

@@ -13,5 +13,5 @@ set REFS=-nostdlib -r:"%FW%\mscorlib.dll" -r:"%FW%\System.dll" -r:"%FW%\System.C
 set COMMON=-nologo -optimize+ -deterministic -langversion:7.3 -platform:anycpu -warn:4 -nowarn:1701,1702 %REFS% src\*.cs
 if not exist out mkdir out
 "%CSC%" %COMMON% -target:winexe -win32manifest:app.manifest -win32icon:art\app.ico -out:out\Duskbloods.exe || exit /b 1
-"%CSC%" %COMMON% -target:exe -out:out\DuskSelftest.exe || exit /b 1
+"%CSC%" %COMMON% -define:SELFTEST -target:exe -out:out\DuskSelftest.exe || exit /b 1
 echo built out\Duskbloods.exe and out\DuskSelftest.exe

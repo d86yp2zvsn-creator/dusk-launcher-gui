@@ -18,15 +18,15 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Signs in to the Duskbloods online beta, keeps the package up to date and starts the game.")]
 [assembly: AssemblyCompany("Duskbloods online beta")]
 [assembly: AssemblyCopyright("Duskbloods online beta")]
-[assembly: AssemblyVersion("0.3.11.0")]
-[assembly: AssemblyFileVersion("0.3.11.0")]
-[assembly: AssemblyInformationalVersion("0.3.11")]
+[assembly: AssemblyVersion("0.3.12.0")]
+[assembly: AssemblyFileVersion("0.3.12.0")]
+[assembly: AssemblyInformationalVersion("0.3.12")]
 
 namespace DuskLauncher
 {
     static class Program
     {
-        public const string Version = "0.3.11";
+        public const string Version = "0.3.12";
 
         // the starter keeps the package in game\ beside the top-level start files (Duskbloods.exe, READ ME FIRST.txt);
         // the old layout has the exe beside PLAY-BETA.cmd. A folder whose beta\ has the CA is the package.
@@ -147,6 +147,7 @@ namespace DuskLauncher
                 {
                     f.Show(); Application.DoEvents();
                     f.ShotScenes(o.ShotsDir);
+                    if (o.Mock) { f.Close(); f.Dispose(); f = new MainForm(new Options { Folder = MockApi.MakeMockPackage(signedIn: true), Mock = true, DryRun = true, ShotsDir = o.ShotsDir }); f.Show(); Application.DoEvents(); f.ShotFailures(o.ShotsDir); }
                     if (o.Mock) { f.Close(); f.Dispose(); var g = new MainForm(new Options { Folder = MockApi.MakeMockPackage(signedIn: false), Mock = true, ShotsDir = o.ShotsDir }); g.Show(); Application.DoEvents(); g.Startup(); Application.DoEvents(); g.Shot(Path.Combine(o.ShotsDir, "0_first_start_from_starter.png")); g.Close(); }
                     return 0;
                 }

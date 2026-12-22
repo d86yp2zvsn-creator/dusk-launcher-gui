@@ -97,8 +97,18 @@ namespace DuskLauncher
             try { foreach (var d in Directory.GetDirectories(picked)) if (ValidGame(d)) return d; } catch { }
             return null;
         }
-        public Check Game() { return GameFolder != null ? Check.Good() : new Check { Problem = "Your game is not set.", Fix = "Choose \"THE DUSKBLOODS NETWORK TEST VER\" (the folder that holds base\\exefs\\main), or your Network Test .nup / .nsp / .xci file." }; }
-        public static bool EmulatorRunning()
+        public Check Game() { return GameFolder != null ? Check.Good() : new Check { Problem = "Your game is not set.", Fix = "Pick your Network Test game folder or .nup file." }; }
+        static string ExeOf(Process p) { try { return p.MainModule.FileName; } catch { return null; } }
+        // true when a program file lies inside this package folder (the normal client or a test client)
+        public static bool IsOurs(string exe, string folder)
+        {
+            if (string.IsNullOrEmpty(exe) || string.IsNullOrEmpty(folder)) return false;
+            try { return Path.GetFullPath(exe).StartsWith(Path.GetFullPath(folder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
+        }
+        // An emulator with a window blocks PLAY wherever it was started from. One WITHOUT a window is only ever closed when
+        // it is this package's own; somebody else's emulator is never touched.
+        public static bool EmulatorRunning(string folder)
         {
             foreach (var name in Pkg.EmulatorProcessNames)
             {
@@ -109,6 +119,7 @@ namespace DuskLauncher
                         // Reap lingering windowless zombie emulator processes (>10 s old with no visible game window)
                         // so players are never blocked from relaunching after a post-closeEvent teardown hang.
                         bool hasWin = GameStart.HasVisibleGameWindow(proc.Id);
+                        if (!hasWin && !IsOurs(ExeOf(proc), folder)) continue;
                         if (!hasWin)
                         {
                             double ageSec = 0;
@@ -128,7 +139,7 @@ namespace DuskLauncher
             }
             return false;
         }
-        public Check Package() { return Pkg.FindEmulator(pkg.Folder) != null ? Check.Good() : new Check { Problem = "The game files are not downloaded yet.", Fix = "Sign in: the download starts by itself (about 300 MB)." }; }
+        public Check Package() { return Pkg.FindEmulator(pkg.Folder) != null ? Check.Good() : new Check { Problem = "The game files are not downloaded yet.", Fix = "They download by themselves after you connect." }; }
         public Check OnlinePlugin(string client = null)
         {
             var dir = string.IsNullOrEmpty(client) ? pkg.Folder : pkg.P(client);
@@ -136,7 +147,7 @@ namespace DuskLauncher
             return new Check
             {
                 Problem = "Required online plugin (" + Pkg.PluginDll + ") is missing.",
-                Fix = "Place " + Pkg.PluginDll + " next to " + Pkg.EmulatorExe + " in your beta folder."
+                Fix = "It downloads together with the game files."
             };
         }
 
@@ -228,24 +239,21 @@ namespace DuskLauncher
                     }
                 }
             }
-            // Mirror regulation_nt_1_0.bin into default portable user\nand\ BCAT too, so non-ASCII
-            // Windows paths (where SetEdenPath falls back to user\nand\) still load BCAT without 2122-0002.
+            // The game asks for regulation_nt_<its version>.bin. A bare game folder reports 1.0.0 (-> 1_0), a .nup / .nsp /
+            // .xci or a folder with its control data reports 0.900.0 (-> 0_900): without that name, error 2122-0002.
+            // Both names are kept, and also in the default portable user\nand\ (non-ASCII Windows paths fall back to it).
             if (File.Exists(reg))
             {
-                try
-                {
-                    var fbBcat = pkg.P("user", "nand", "system", "save", "bcat", "0400D1D02399A000", "Regulation");
-                    var fbReg = Path.Combine(fbBcat, "regulation_nt_1_0.bin");
-                    long curLen = new FileInfo(reg).Length;
-                    long fbLen = File.Exists(fbReg) ? new FileInfo(fbReg).Length : 0;
-                    if (curLen > 0 && fbLen != curLen)
+                var fbBcat = pkg.P("user", "nand", "system", "save", "bcat", "0400D1D02399A000", "Regulation");
+                foreach (var copy in new[] { Path.Combine(bcat, "regulation_nt_0_900.bin"), Path.Combine(fbBcat, "regulation_nt_1_0.bin"), Path.Combine(fbBcat, "regulation_nt_0_900.bin") })
+                    try
                     {
-                        Directory.CreateDirectory(fbBcat);
-                        if (File.Exists(fbReg)) try { File.SetAttributes(fbReg, FileAttributes.Normal); } catch { }
-                        File.Copy(reg, fbReg, true);
+                        if (Files.Sha256(copy) == Files.Sha256(reg)) continue;
+                        Directory.CreateDirectory(Path.GetDirectoryName(copy));
+                        if (File.Exists(copy)) try { File.SetAttributes(copy, FileAttributes.Normal); } catch { }
+                        File.Copy(reg, copy, true);
                     }
-                }
-                catch { }
+                    catch (Exception e) { Log.Info("Could not write " + Path.GetFileName(copy) + " (" + e.Message + "). The game may show error 2122-0002."); }
             }
         }
 

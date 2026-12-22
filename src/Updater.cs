@@ -103,6 +103,22 @@ namespace DuskLauncher
         readonly IBetaApi api;
         public event Action<string, double> Progress;   // what, 0..1 (-1 = unknown)
         public Updater(Pkg p, IBetaApi a) { pkg = p; api = a; }
+        // why the normal client's last update did not finish, in words for the player; null = it finished
+        public string LastError { get; private set; }
+
+        // the reason inside a failed answer: no answer at all, the server's own words, or the bare number
+        public static string Why(ApiReply r)
+        {
+            if (r == null || r.Status == 0) return "The server did not answer. Check your internet connection.";
+            var e = J.Str(r.Json, "error");
+            return "The server said: " + (string.IsNullOrEmpty(e) ? "error " + r.Status : e) + ".";
+        }
+        bool Fail(string sub, string what, string why)
+        {
+            Log.Info(what + " update did not finish. " + why);
+            if (sub == null) LastError = why;
+            return false;
+        }
 
         // files that are running while this runs: written as <file>.new and swapped in later
         // the launcher itself is compared with / updated beside the RUNNING exe, wherever it sits (package folder, or
@@ -136,6 +152,7 @@ namespace DuskLauncher
         public bool UpdateChannel(string pass, string sub = null)
         {
             string channel, baseDir = pkg.Folder, what = "Package";
+            if (sub == null) LastError = null;
             if (sub != null)
             {
                 if (!Regex.IsMatch(sub, "^[a-z0-9]{1,16}$")) return false;
@@ -147,14 +164,13 @@ namespace DuskLauncher
                 if (string.IsNullOrEmpty(channel)) return true;
             }
             var m = api.Post("/update/manifest", new Dictionary<string, object> { { "pass", pass }, { "channel", channel } });
-            if (!m.Ok) { Log.Info(what + " update check: no answer from the server - starting with the files you have."); return false; }
+            if (!m.Ok) return Fail(sub, what, Why(m));
             if (!ManifestSignature.Verify(m.Json, "channel", channel))
             {
-                Log.Info(what + " update refused: manifest signature is missing or invalid.");
-                return false;
+                return Fail(sub, what, "The file list from the server is not signed correctly, so nothing was downloaded.");
             }
             var files = J.Dict(m.Json, "files") ?? new Dictionary<string, object>();
-            if (files.Count > MaxManifestFiles) { Log.Info(what + " update refused: manifest lists too many files."); return false; }
+            if (files.Count > MaxManifestFiles) return Fail(sub, what, "The file list from the server is too long, so nothing was downloaded.");
             var todo = new List<Todo>();
             long plannedBytes = 0;
             var launcherDir = Path.GetDirectoryName(Path.GetFullPath(SelfUpdate.ExePath));
@@ -182,7 +198,7 @@ namespace DuskLauncher
                 }
                 if (Files.Sha256(local) != sha)
                 {
-                    if (size > MaxTotalUpdateBytes - plannedBytes) { Log.Info(what + " update refused: total update size exceeds limit."); return false; }
+                    if (size > MaxTotalUpdateBytes - plannedBytes) return Fail(sub, what, "The update is larger than allowed, so nothing was downloaded.");
                     plannedBytes += size;
                     todo.Add(new Todo { Rel = rel, Local = local, RootDir = rootDir, Sha = sha, Size = size });
                 }
@@ -204,6 +220,7 @@ namespace DuskLauncher
             long total = Math.Max(1, todo.Sum(t => t.Size)), done = 0;
             Log.Info(string.Format("{0}: updating {1} file(s), {2:0.0} MB...", what, todo.Count, total / 1048576.0));
             int failed = 0;
+            string firstWhy = null;
             foreach (var t in todo)
             {
                 var target = t.Local;
@@ -213,13 +230,14 @@ namespace DuskLauncher
                     || Files.IsProtectedTrustFile(target) || IsInsideUserDir(target))
                 {
                     failed++;
+                    firstWhy = firstWhy ?? t.Rel + ": the target folder is a link";
                     Log.Info("  refused unsafe update target: " + t.Rel);
                     continue;
                 }
-                Directory.CreateDirectory(Path.GetDirectoryName(target));
-                if (!Files.ValidatePathNoReparse(t.RootDir, target)) { failed++; continue; }
                 try
                 {
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    if (!Files.ValidatePathNoReparse(t.RootDir, target)) throw new UnauthorizedAccessException("the target folder is a link");
                     long before = done;
                     int code = api.Download("/update/file", new Dictionary<string, object> { { "pass", pass }, { "channel", channel }, { "path", t.Rel } },
                                             part, 900, got => { var h = Progress; if (h != null) h(what + ": " + t.Rel, (before + got) / (double)total); });
@@ -232,9 +250,15 @@ namespace DuskLauncher
                             SelfUpdate.SaveManifestProof(target, "channel", channel, m.Json);
                         Log.Detail("  updated " + t.Rel);
                     }
-                    else { failed++; Log.Info("  could not update " + t.Rel + " (answer " + code + ") - keeping the old one"); }
+                    else
+                    {
+                        failed++;
+                        var why = code == 0 ? "the connection was lost" : code != 200 ? "the server answered " + code : "the download was incomplete or damaged";
+                        firstWhy = firstWhy ?? t.Rel + ": " + why;
+                        Log.Info("  could not update " + t.Rel + ": " + why);
+                    }
                 }
-                catch (Exception e) { failed++; Log.Info("  could not update " + t.Rel + ": " + e.Message); }
+                catch (Exception e) { failed++; firstWhy = firstWhy ?? t.Rel + ": " + e.Message; Log.Info("  could not update " + t.Rel + ": " + e.Message); }
                 finally { try { if (File.Exists(part) && !Files.IsReparsePoint(part)) File.Delete(part); } catch { } }
                 done += t.Size;
             }
@@ -244,8 +268,7 @@ namespace DuskLauncher
                 Log.Info(sub != null ? what + ": update done." : "Update done: package release " + pkg.Release + ".");
                 return true;
             }
-            Log.Info(failed + " file(s) not updated; they are tried again on the next start.");
-            return false;
+            return Fail(sub, what, failed + " of " + todo.Count + " file(s) did not download (" + firstWhy + ").");
         }
 
         // manifest "removed": deleted here, never anything under user\, never trust files, never the running files, never through junctions
@@ -253,7 +276,7 @@ namespace DuskLauncher
         {
             var removed = J.List(reply, "removed");
             if (removed.Count == 0 || removed.Count > MaxRemovedFiles) return;
-            if (File.Exists(pkg.P("PLAY-BETA.cmd.new")) || File.Exists(SelfUpdate.ExePath + ".new")) return;
+            if (File.Exists(SelfUpdate.ExePath + ".new")) return;
             int gone = 0;
             var canonBase = Path.GetFullPath(baseDir).TrimEnd('\\');
             foreach (var o in removed)
@@ -282,12 +305,12 @@ namespace DuskLauncher
         }
 
         // ---- starter files (no pass): fixed allowlist; NEVER includes beta_ca.pem / ca.der or other trust-root files ----
-        static readonly string[] StarterAllowed = { "PLAY-BETA.cmd", "README.txt", "beta/beta_signin.ps1",
-                                                    "beta/channel.txt", "beta/relays.txt", "beta/starter_update.ps1", SelfUpdate.ExeName };
+        // The old script starter (PLAY-BETA.cmd, beta_signin.ps1, starter_update.ps1) and its README are not taken any more.
+        static readonly string[] StarterAllowed = { "beta/channel.txt", "beta/relays.txt", SelfUpdate.ExeName };
         public void UpdateStarter()
         {
             var m = api.Post("/starter/manifest", new Dictionary<string, object>());
-            if (!m.Ok || J.Dict(m.Json, "files") == null) { Log.Detail("Starter update: no answer from the beta server - starting with the files you have."); return; }
+            if (!m.Ok || J.Dict(m.Json, "files") == null) { Log.Detail("Starter update skipped. " + Why(m)); return; }
             if (!ManifestSignature.Verify(m.Json, "starter", null))
             {
                 Log.Info("Starter update refused: manifest signature is missing or invalid.");
@@ -297,7 +320,7 @@ namespace DuskLauncher
             if (files.Count > MaxManifestFiles) return;
             bool hasPass = File.Exists(pkg.PassFile);
             var always = J.List(m.Json, "always").Select(Convert.ToString).ToList();
-            if (always.Count == 0) always = new List<string> { "beta/relays.txt", "beta/starter_update.ps1" };
+            if (always.Count == 0) always = new List<string> { "beta/relays.txt" };
             var launcherDir = Path.GetDirectoryName(Path.GetFullPath(SelfUpdate.ExePath));
             int done = 0, failed = 0;
             foreach (var kv in files)

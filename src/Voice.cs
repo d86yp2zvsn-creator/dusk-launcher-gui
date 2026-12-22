@@ -306,10 +306,10 @@ namespace DuskLauncher
             micVol.ValueChanged += changed; vol.ValueChanged += changed;
             micVol.ValueChanged += (o, e) => { Labels(); if (live != null) live.MicGain = micVol.Value / 100f; };
             vol.ValueChanged += (o, e) => { Labels(); if (live != null) live.OutGain = vol.Value / 100f; };
-            mic.SelectedIndexChanged += (o, e) => RestartMeter();
-            outDev.SelectedIndexChanged += (o, e) => RestartMeter();
+            mic.SelectedIndexChanged += (o, e) => { if (live != null) RestartMeter(); };
+            outDev.SelectedIndexChanged += (o, e) => { if (live != null) RestartMeter(); };
             modePtt.CheckedChanged += (o, e) => Labels();
-            test.Click += (o, e) => { if (live == null) RestartMeter(); live.Loopback = !live.Loopback; Labels(); };
+            test.Click += (o, e) => { if (live == null) StartMicTest(); else StopMicTest(); };
             pick.Click += (o, e) => { picking = true; keyHint.Text = "press the key now..."; keyHint.ForeColor = Theme.Gold; Focus(); };
             KeyPreview = true;
             KeyDown += (o, e) => { if (!picking) return; e.Handled = e.SuppressKeyPress = true; var k = KeyName(e); picking = false; if (k != null) ptt.SelectedItem = k; Labels(); };
@@ -324,14 +324,15 @@ namespace DuskLauncher
                 meter.Value = live.Level;
                 if (live.Error != null) { micState.Text = "Microphone: " + live.Error; micState.ForeColor = Theme.Bad; }
             };
-            Shown += (o, e) => { RestartMeter(); tick.Start(); };
+            Shown += (o, e) => { tick.Start(); };   // never open microphone automatically; only when "Test mic" is clicked
             Dpi.Fit(this, new Size(520, 360));
             save.Anchor = cancel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            FormClosing += (o, e) => { if (DialogResult != DialogResult.Cancel) Flush(true); };   // the title-bar X keeps the changes
-            FormClosed += (o, e) => { tick.Stop(); if (live != null) live.Dispose(); live = null; };
+            FormClosing += (o, e) => { StopMicTest(); if (DialogResult != DialogResult.Cancel) Flush(true); };   // the title-bar X keeps the changes
+            FormClosed += (o, e) => { tick.Stop(); StopMicTest(); };
         }
 
-        public bool StartMeter = true;   // screenshots: no microphone
+        public bool StartMeter = false;   // mic capture is opt-in via "Test mic" button
+        public bool IsMicTesting { get { return live != null; } }
         List<Audio.Device> devIn, devOut;
 
         void ShowValues(VoiceSettings v)
@@ -463,24 +464,36 @@ namespace DuskLauncher
             return null;
         }
 
-        void RestartMeter()
+        void StartMicTest()
         {
-            if (!StartMeter) return;
-            bool loop = live != null && live.Loopback;
-            if (live != null) live.Dispose();
-            live = new Audio.MicTest(Chosen(mic), Chosen(outDev)) { MicGain = micVol.Value / 100f, OutGain = vol.Value / 100f, Loopback = loop };
+            StopMicTest();
+            live = new Audio.MicTest(Chosen(mic), Chosen(outDev)) { MicGain = micVol.Value / 100f, OutGain = vol.Value / 100f, Loopback = true };
             micState.ForeColor = Theme.Muted;
             Labels();
+        }
+
+        void StopMicTest()
+        {
+            if (live != null) { live.Dispose(); live = null; }
+            meter.Value = 0f;
+            micState.ForeColor = Theme.Muted;
+            Labels();
+        }
+
+        void RestartMeter()
+        {
+            if (live == null) return;
+            StartMicTest();
         }
 
         void Labels()
         {
             micVolTxt.Text = micVol.Value + " %"; volTxt.Text = vol.Value + " %";
-            bool hearing = live != null && live.Loopback;
-            test.Text = hearing ? "Stop test" : "Test mic";
+            bool testing = live != null;
+            test.Text = testing ? "Stop test" : "Test mic";
             if (live == null || live.Error == null)
-                micState.Text = hearing ? "You hear your microphone on the chosen headphones / speakers (use headphones to avoid echo)."
-                                        : "The bar shows your microphone level. \"Test mic\" plays it back to you.";
+                micState.Text = testing ? "Testing microphone (you hear yourself on the chosen output; click \"Stop test\" to stop)."
+                                        : "Microphone is off. Click \"Test mic\" to test your microphone.";
             bool keyUsed = !modeVad.Checked;
             if (!picking)
             {

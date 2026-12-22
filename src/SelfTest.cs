@@ -232,6 +232,7 @@ namespace DuskLauncher
 
             // check-in writes the same files beta_signin.ps1 writes
             var ck = si.Checkin("night7");
+            T("check-in: carries this launcher's version", api.LastLauncher == Program.Version);
             T("checkin ok + name", ck.Ok && ck.Name == "nightwalker");
             T("frontdoor.txt / console.txt / channels.txt / relay.txt written",
               File.Exists(pkg.P("user", "beta", "frontdoor.txt")) && File.ReadAllText(pkg.P("user", "beta", "console.txt")) == "0123456789abcdef0123456789abcdef"
@@ -327,6 +328,39 @@ namespace DuskLauncher
             int calls = api.Calls.Count(c => c.StartsWith("DL "));
             up.UpdateChannel("mock-pass-0000");
             T("update: nothing downloaded when up to date", api.Calls.Count(c => c.StartsWith("DL ")) == calls);
+            // a failed update says why, and a later good one clears it
+            MockApi.FailManifest = new ApiReply { Status = 409, Json = new Dictionary<string, object> { { "ok", false }, { "error", "some reason" } } };
+            T("update: refused list -> the server's own words", !up.UpdateChannel("mock-pass-0000") && up.LastError.Contains("some reason"));
+            MockApi.FailManifest = new ApiReply { Status = 0 };
+            T("update: no answer is told apart from a refusal", !up.UpdateChannel("mock-pass-0000") && up.LastError.Contains("did not answer"));
+            MockApi.FailManifest = null;
+            api.ChannelFiles["beta/late.txt"] = Encoding.UTF8.GetBytes("late"); api.FailDownload = 503;
+            T("update: failed file -> its name and the answer", !up.UpdateChannel("mock-pass-0000") && up.LastError.Contains("beta/late.txt") && up.LastError.Contains("503"));
+            api.FailDownload = 0;
+            T("update: trying again works and clears the error", up.UpdateChannel("mock-pass-0000") && up.LastError == null && File.Exists(pkg.P("beta", "late.txt")));
+            File.WriteAllText(pkg.P("PLAY-BETA.cmd.new"), "left over"); File.WriteAllText(pkg.P("beta", "old2.txt"), "old"); api.Removed.Add("beta/old2.txt");
+            up.UpdateChannel("mock-pass-0000");
+            T("update: a left-over PLAY-BETA.cmd.new no longer blocks removals", !File.Exists(pkg.P("beta", "old2.txt")));
+            File.Delete(pkg.P("PLAY-BETA.cmd.new"));
+
+            // only this package's own windowless emulator is closed, never one from another folder
+            T("emulator: own folder recognised, look-alike folder not", Launch.IsOurs(@"C:\G\D\v42\eden.exe", @"C:\G\D") && !Launch.IsOurs(@"C:\G\D2\eden.exe", @"C:\G\D") && !Launch.IsOurs(null, @"C:\G\D"));
+            {
+                var a = Path.Combine(Path.GetTempPath(), "dusk-reap-own"); var b = Path.Combine(Path.GetTempPath(), "dusk-reap-other");
+                var ps = new List<System.Diagnostics.Process>();
+                foreach (var d in new[] { a, b })
+                {
+                    Directory.CreateDirectory(d); var x = Path.Combine(d, "eglantine.exe");
+                    File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), x, true);
+                    ps.Add(System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(x, "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }));
+                }
+                System.Threading.Thread.Sleep(11000);
+                bool both = !ps[0].HasExited && !ps[1].HasExited;
+                Launch.EmulatorRunning(a);
+                T("emulator: own stuck one is closed, another folder's is left alone", both && ps[0].WaitForExit(3000) && !ps[1].HasExited);
+                foreach (var p in ps) try { if (!p.HasExited) { p.Kill(); p.WaitForExit(3000); } } catch { }
+                foreach (var d in new[] { a, b }) try { Directory.Delete(d, true); } catch { }
+            }
             up.UpdateExtraClients("mock-pass-0000", new[] { "v42", "testers", "V42", "../x" });
             T("extra client: channel_files.txt in <pkg>\\v42 only", File.Exists(pkg.P("v42", "channel_files.txt")) && !Directory.Exists(pkg.P("testers")));
 
@@ -381,6 +415,7 @@ namespace DuskLauncher
             if (File.Exists(regCache)) File.Delete(regCache);
             la.PrepareFolders(nup);
             T("nup: regulation cache written from the .nup", File.Exists(regCache) && File.ReadAllBytes(regCache).SequenceEqual(regBytes));
+            T("2122-0002: the 0.900 name is written too, in both places", new[] { "duskbloods_test\\nand", "nand" }.All(r => { var f = Path.Combine(pkg.P("user"), r, "system", "save", "bcat", "0400D1D02399A000", "Regulation", "regulation_nt_0_900.bin"); return File.Exists(f) && File.ReadAllBytes(f).SequenceEqual(regBytes); }));
             File.Delete(regCache);
             string nspErr = null; try { la.PrepareFolders(nsp); } catch (FileNotFoundException e) { nspErr = e.Message; }
             T("nsp without a cached regulation: clear stop", nspErr != null && nspErr.Contains("encrypted") && !File.Exists(regCache));

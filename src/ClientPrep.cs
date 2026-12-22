@@ -25,7 +25,7 @@ namespace DuskLauncher
             {
                 if (!Regex.IsMatch(client ?? "", "^v[0-9]{1,4}$")) return false;
                 string v = pkg.P(client), j = Path.Combine(v, "user"), user = pkg.User;
-                if (!File.Exists(Path.Combine(v, Pkg.EmulatorExe))) { Log.Info("Test client " + client + " is not downloaded yet."); return false; }
+                if (Pkg.FindEmulator(v) == null) { Log.Info("Test client " + client + " is not downloaded yet."); return false; }
                 if (!Directory.Exists(user)) { Log.Info("The package has no user folder yet."); return false; }
 
                 // 1. runtime files, unless the channel owns them
@@ -114,10 +114,13 @@ namespace DuskLauncher
 
         // ---- a directory junction without mklink / PowerShell (no admin needed for junctions) ----
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool CreateHardLink(string newFile, string existing, IntPtr sec);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
         [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool DeviceIoControl(SafeFileHandle h, uint code, byte[] inBuf, int inSize, IntPtr outBuf, int outSize, out int returned, IntPtr overlapped);
 
         public static void CreateJunction(string link, string target)

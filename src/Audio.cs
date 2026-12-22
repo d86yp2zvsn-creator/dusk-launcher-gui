@@ -42,7 +42,7 @@ namespace DuskLauncher
         }
         [StructLayout(LayoutKind.Sequential)] struct PropertyKey { public Guid fmtid; public int pid; }
         [StructLayout(LayoutKind.Explicit, Size = 24)] struct PropVariant { [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr p; }
-        [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant v);
+        [DllImport("ole32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int PropVariantClear(ref PropVariant v);
         static readonly Guid FriendlyNameFmt = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0");
 
         public sealed class Device { public string Name; public bool IsDefault; public override string ToString() { return Name + (IsDefault ? "  (Windows default)" : ""); } }
@@ -93,24 +93,26 @@ namespace DuskLauncher
         struct WaveInCaps { public ushort mid, pid; public uint driverVersion; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string name; public uint formats; public ushort channels, reserved; }
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct WaveOutCaps { public ushort mid, pid; public uint driverVersion; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string name; public uint formats; public ushort channels, reserved; public uint support; }
-        [DllImport("winmm.dll")] static extern uint waveInGetNumDevs();
-        [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int waveInGetDevCapsW(UIntPtr id, ref WaveInCaps caps, uint size);
-        [DllImport("winmm.dll")] static extern int waveInOpen(out IntPtr h, uint dev, ref WaveFormat fmt, IntPtr cb, IntPtr inst, uint flags);
-        [DllImport("winmm.dll")] static extern int waveInPrepareHeader(IntPtr h, IntPtr hdr, uint size);
-        [DllImport("winmm.dll")] static extern int waveInUnprepareHeader(IntPtr h, IntPtr hdr, uint size);
-        [DllImport("winmm.dll")] static extern int waveInAddBuffer(IntPtr h, IntPtr hdr, uint size);
-        [DllImport("winmm.dll")] static extern int waveInStart(IntPtr h);
-        [DllImport("winmm.dll")] static extern int waveInReset(IntPtr h);
-        [DllImport("winmm.dll")] static extern int waveInClose(IntPtr h);
-        [DllImport("winmm.dll")] static extern uint waveOutGetNumDevs();
-        [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int waveOutGetDevCapsW(UIntPtr id, ref WaveOutCaps caps, uint size);
-        [DllImport("winmm.dll")] static extern int waveOutOpen(out IntPtr h, uint dev, ref WaveFormat fmt, IntPtr cb, IntPtr inst, uint flags);
-        [DllImport("winmm.dll")] static extern int waveOutPrepareHeader(IntPtr h, IntPtr hdr, uint size);
-        [DllImport("winmm.dll")] static extern int waveOutUnprepareHeader(IntPtr h, IntPtr hdr, uint size);
-        [DllImport("winmm.dll")] static extern int waveOutWrite(IntPtr h, IntPtr hdr, uint size);
-        [DllImport("winmm.dll")] static extern int waveOutReset(IntPtr h);
-        [DllImport("winmm.dll")] static extern int waveOutClose(IntPtr h);
-        const uint WAVE_MAPPER = 0xFFFFFFFF, WHDR_DONE = 1;
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern uint waveInGetNumDevs();
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveInGetDevCapsW(UIntPtr id, ref WaveInCaps caps, uint size);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveInOpen(out IntPtr h, uint dev, ref WaveFormat fmt, IntPtr cb, IntPtr inst, uint flags);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveInPrepareHeader(IntPtr h, IntPtr hdr, uint size);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveInUnprepareHeader(IntPtr h, IntPtr hdr, uint size);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveInAddBuffer(IntPtr h, IntPtr hdr, uint size);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveInStart(IntPtr h);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveInStop(IntPtr h);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveInReset(IntPtr h);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveInClose(IntPtr h);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern uint waveOutGetNumDevs();
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveOutGetDevCapsW(UIntPtr id, ref WaveOutCaps caps, uint size);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveOutOpen(out IntPtr h, uint dev, ref WaveFormat fmt, IntPtr cb, IntPtr inst, uint flags);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveOutPrepareHeader(IntPtr h, IntPtr hdr, uint size);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveOutUnprepareHeader(IntPtr h, IntPtr hdr, uint size);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveOutWrite(IntPtr h, IntPtr hdr, uint size);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveOutReset(IntPtr h);
+        [DllImport("winmm.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int waveOutClose(IntPtr h);
+        const uint WAVE_MAPPER = 0xFFFFFFFF, WHDR_DONE = 1, WHDR_PREPARED = 2, WHDR_INQUEUE = 16;
+        const int WAVERR_STILLPLAYING = 33;
         static readonly int HdrSize = Marshal.SizeOf(typeof(WaveHdr)), FlagsAt = (int)Marshal.OffsetOf(typeof(WaveHdr), "flags"), RecAt = (int)Marshal.OffsetOf(typeof(WaveHdr), "bytesRecorded");
         public const int Rate = 48000, FrameMs = 20, FrameBytes = Rate * 2 * FrameMs / 1000;
 
@@ -154,9 +156,25 @@ namespace DuskLauncher
                 }
             }
             public static bool Done(IntPtr h) { return ((uint)Marshal.ReadInt32(h, FlagsAt) & WHDR_DONE) != 0; }
+            public static bool InQueue(IntPtr h) { return ((uint)Marshal.ReadInt32(h, FlagsAt) & WHDR_INQUEUE) != 0; }
+            public static bool Prepared(IntPtr h) { return ((uint)Marshal.ReadInt32(h, FlagsAt) & WHDR_PREPARED) != 0; }
             public static int Recorded(IntPtr h) { return Marshal.ReadInt32(h, RecAt); }
             public static IntPtr Data(IntPtr h) { return Marshal.ReadIntPtr(h, 0); }
-            public void Dispose() { foreach (var p in Hdr) Marshal.FreeHGlobal(p); foreach (var p in data) Marshal.FreeHGlobal(p); }
+            public void Dispose() { foreach (var p in Hdr) if (p != IntPtr.Zero) Marshal.FreeHGlobal(p); foreach (var p in data) if (p != IntPtr.Zero) Marshal.FreeHGlobal(p); }
+        }
+
+        // Wait for WinMM driver to mark all queued buffers WHDR_DONE before unpreparing/freeing
+        static void WaitAllReturned(IEnumerable<IntPtr> headers, int timeoutMs = 2000)
+        {
+            var until = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (DateTime.UtcNow < until)
+            {
+                bool pending = false;
+                foreach (var h in headers)
+                    if (Buffers.InQueue(h) && !Buffers.Done(h)) { pending = true; break; }
+                if (!pending) return;
+                Thread.Sleep(5);
+            }
         }
 
         // live mic level (0..1 peak) and, when Loopback is on, the mic played back to the chosen output with MicGain
@@ -181,17 +199,26 @@ namespace DuskLauncher
             {
                 IntPtr hin = IntPtr.Zero, hout = IntPtr.Zero;
                 var fmt = Pcm16Mono();
+                var inPrepared = new HashSet<IntPtr>();
+                var outBusy = new List<IntPtr>();
                 using (var ib = new Buffers(6, FrameBytes))
                 using (var ob = new Buffers(8, FrameBytes))
                 {
+                    var outFree = new Queue<IntPtr>(ob.Hdr);
                     try
                     {
                         int r = waveInOpen(out hin, WinMmIn(inName), ref fmt, IntPtr.Zero, IntPtr.Zero, 0);
-                        if (r != 0) { Error = "the microphone could not be opened (WinMM error " + r + ")"; return; }
-                        foreach (var h in ib.Hdr) { waveInPrepareHeader(hin, h, (uint)HdrSize); waveInAddBuffer(hin, h, (uint)HdrSize); }
-                        waveInStart(hin);
-                        var outFree = new Queue<IntPtr>(ob.Hdr);
-                        var outBusy = new List<IntPtr>();
+                        if (r != 0) { hin = IntPtr.Zero; Error = "the microphone could not be opened (WinMM error " + r + ")"; return; }
+                        foreach (var h in ib.Hdr)
+                        {
+                            r = waveInPrepareHeader(hin, h, (uint)HdrSize);
+                            if (r != 0) { Error = "waveInPrepareHeader failed (" + r + ")"; return; }
+                            inPrepared.Add(h);
+                            r = waveInAddBuffer(hin, h, (uint)HdrSize);
+                            if (r != 0) { Error = "waveInAddBuffer failed (" + r + ")"; return; }
+                        }
+                        r = waveInStart(hin);
+                        if (r != 0) { Error = "waveInStart failed (" + r + ")"; return; }
                         var pcm = new short[FrameBytes / 2];
                         while (!stop)
                         {
@@ -200,52 +227,79 @@ namespace DuskLauncher
                             {
                                 if (!Buffers.Done(h)) continue;
                                 any = true;
-                                int n = Buffers.Recorded(h) / 2;
-                                Marshal.Copy(Buffers.Data(h), pcm, 0, n);
-                                float g = MicGain, peak = 0;
-                                for (int i = 0; i < n; i++)
+                                int recBytes = Buffers.Recorded(h);
+                                if (recBytes < 0 || recBytes > FrameBytes) recBytes = Math.Max(0, Math.Min(recBytes, FrameBytes));
+                                int n = recBytes / 2;
+                                if (n > pcm.Length) n = pcm.Length;
+                                if (n > 0)
                                 {
-                                    float s = pcm[i] * g; if (s > 32767) s = 32767; else if (s < -32768) s = -32768;
-                                    pcm[i] = (short)s; float a = Math.Abs(s) / 32768f; if (a > peak) peak = a;
-                                }
-                                Level = peak;
-                                if (Loopback)
-                                {
-                                    if (hout == IntPtr.Zero && waveOutOpen(out hout, WinMmOut(outName), ref fmt, IntPtr.Zero, IntPtr.Zero, 0) != 0) { hout = IntPtr.Zero; Error = "the output could not be opened"; }
-                                    if (hout != IntPtr.Zero)
+                                    Marshal.Copy(Buffers.Data(h), pcm, 0, n);
+                                    float g = MicGain, peak = 0;
+                                    for (int i = 0; i < n; i++)
                                     {
-                                        for (int k = outBusy.Count - 1; k >= 0; k--)
-                                            if (Buffers.Done(outBusy[k])) { waveOutUnprepareHeader(hout, outBusy[k], (uint)HdrSize); outFree.Enqueue(outBusy[k]); outBusy.RemoveAt(k); }
-                                        if (outFree.Count > 0)
+                                        float s = pcm[i] * g; if (s > 32767) s = 32767; else if (s < -32768) s = -32768;
+                                        pcm[i] = (short)s; float a = Math.Abs(s) / 32768f; if (a > peak) peak = a;
+                                    }
+                                    Level = peak;
+                                    if (Loopback)
+                                    {
+                                        if (hout == IntPtr.Zero && waveOutOpen(out hout, WinMmOut(outName), ref fmt, IntPtr.Zero, IntPtr.Zero, 0) != 0) { hout = IntPtr.Zero; Error = "the output could not be opened"; }
+                                        if (hout != IntPtr.Zero)
                                         {
-                                            var oh = outFree.Dequeue();
-                                            float og = OutGain;
-                                            for (int i = 0; i < n; i++) { float s = pcm[i] * og; pcm[i] = (short)(s > 32767 ? 32767 : s < -32768 ? -32768 : s); }
-                                            Marshal.Copy(pcm, 0, Buffers.Data(oh), n);
-                                            var hdr = new WaveHdr { data = Buffers.Data(oh), bufferLength = (uint)(n * 2) };
-                                            Marshal.StructureToPtr(hdr, oh, false);
-                                            waveOutPrepareHeader(hout, oh, (uint)HdrSize); waveOutWrite(hout, oh, (uint)HdrSize);
-                                            outBusy.Add(oh);
+                                            for (int k = outBusy.Count - 1; k >= 0; k--)
+                                                if (Buffers.Done(outBusy[k])) { waveOutUnprepareHeader(hout, outBusy[k], (uint)HdrSize); outFree.Enqueue(outBusy[k]); outBusy.RemoveAt(k); }
+                                            if (outFree.Count > 0)
+                                            {
+                                                var oh = outFree.Dequeue();
+                                                float og = OutGain;
+                                                for (int i = 0; i < n; i++) { float s = pcm[i] * og; pcm[i] = (short)(s > 32767 ? 32767 : s < -32768 ? -32768 : s); }
+                                                Marshal.Copy(pcm, 0, Buffers.Data(oh), n);
+                                                var hdr = new WaveHdr { data = Buffers.Data(oh), bufferLength = (uint)(n * 2) };
+                                                Marshal.StructureToPtr(hdr, oh, false);
+                                                if (waveOutPrepareHeader(hout, oh, (uint)HdrSize) == 0)
+                                                {
+                                                    if (waveOutWrite(hout, oh, (uint)HdrSize) == 0) outBusy.Add(oh);
+                                                    else { waveOutUnprepareHeader(hout, oh, (uint)HdrSize); outFree.Enqueue(oh); }
+                                                }
+                                                else outFree.Enqueue(oh);
+                                            }
                                         }
                                     }
+                                    else if (hout != IntPtr.Zero) { CloseOut(ref hout, outBusy, outFree); }
                                 }
-                                else if (hout != IntPtr.Zero) { CloseOut(ref hout, outBusy, outFree); }
-                                // give the buffer back to the mic
-                                waveInUnprepareHeader(hin, h, (uint)HdrSize);
-                                Marshal.StructureToPtr(new WaveHdr { data = Buffers.Data(h), bufferLength = FrameBytes }, h, false);
-                                waveInPrepareHeader(hin, h, (uint)HdrSize); waveInAddBuffer(hin, h, (uint)HdrSize);
+                                // give the buffer back to the mic (unless stopping)
+                                if (waveInUnprepareHeader(hin, h, (uint)HdrSize) == 0) inPrepared.Remove(h);
+                                if (!stop)
+                                {
+                                    Marshal.StructureToPtr(new WaveHdr { data = Buffers.Data(h), bufferLength = FrameBytes }, h, false);
+                                    if (waveInPrepareHeader(hin, h, (uint)HdrSize) == 0)
+                                    {
+                                        inPrepared.Add(h);
+                                        if (waveInAddBuffer(hin, h, (uint)HdrSize) != 0) { Error = "waveInAddBuffer failed"; break; }
+                                    }
+                                }
                             }
                             if (!any) Thread.Sleep(5);
                         }
-                        if (hout != IntPtr.Zero) CloseOut(ref hout, outBusy, outFree);
                     }
                     catch (Exception e) { Error = e.Message; }
                     finally
                     {
+                        if (hout != IntPtr.Zero) CloseOut(ref hout, outBusy, outFree);
                         if (hin != IntPtr.Zero)
                         {
+                            waveInStop(hin);
                             waveInReset(hin);
-                            foreach (var h in ib.Hdr) waveInUnprepareHeader(hin, h, (uint)HdrSize);
+                            WaitAllReturned(inPrepared);
+                            foreach (var h in inPrepared)
+                            {
+                                for (int tries = 0; tries < 20; tries++)
+                                {
+                                    int ur = waveInUnprepareHeader(hin, h, (uint)HdrSize);
+                                    if (ur != WAVERR_STILLPLAYING) break;
+                                    Thread.Sleep(10);
+                                }
+                            }
                             waveInClose(hin);
                         }
                     }
@@ -255,12 +309,22 @@ namespace DuskLauncher
             static void CloseOut(ref IntPtr hout, List<IntPtr> busy, Queue<IntPtr> free)
             {
                 waveOutReset(hout);
-                foreach (var h in busy) { waveOutUnprepareHeader(hout, h, (uint)HdrSize); free.Enqueue(h); }
+                WaitAllReturned(busy);
+                foreach (var h in busy)
+                {
+                    for (int tries = 0; tries < 20; tries++)
+                    {
+                        int ur = waveOutUnprepareHeader(hout, h, (uint)HdrSize);
+                        if (ur != WAVERR_STILLPLAYING) break;
+                        Thread.Sleep(10);
+                    }
+                    free.Enqueue(h);
+                }
                 busy.Clear();
                 waveOutClose(hout); hout = IntPtr.Zero;
             }
 
-            public void Dispose() { stop = true; thread.Join(2000); }
+            public void Dispose() { stop = true; if (thread != null && thread.IsAlive) thread.Join(3000); }
         }
 
         // offline check of the WinMM buffer handling without a microphone and without sound: 200 ms of SILENCE

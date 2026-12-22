@@ -1,4 +1,4 @@
-// MainForm.cs - the launcher window = SETUP ONLY (owner 2026-11-27): first start (invite code), version, Voice & Audio,
+// MainForm.cs - the launcher window = SETUP ONLY (owner 2026-11-27): first start (player name), version, Voice & Audio,
 // news, ready checks, PLAY. Lobbies / parties are joined IN THE GAME (overlay), never here: the launcher checks in without a code.
 //
 // progress of updates, and the "playing" state while the game runs.
@@ -42,12 +42,12 @@ namespace DuskLauncher
         readonly Panel footer = new Panel { Dock = DockStyle.Bottom, Size = new Size(900, 92), BackColor = Color.Transparent };   // design width BEFORE anchoring (else Right-anchored PLAY lands off-screen)
         readonly Panel detailsPanel = new Panel { Dock = DockStyle.Bottom, Height = 150, BackColor = Theme.Bg, Visible = false };
         readonly TextBox details = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
-        readonly Label status = new Label { AutoSize = false, ForeColor = Theme.Muted, Font = Theme.Body };
+        readonly Label status = new Label { AutoSize = false, AutoEllipsis = true, ForeColor = Theme.Muted, Font = Theme.Body };
         readonly DuskProgress progress = new DuskProgress();
         readonly DuskButton play = new DuskButton { Kind = DuskButton.Style.Play, Text = "PLAY", Font = Theme.Big, Size = new Size(210, 54) };
         readonly ComboBox version = new ComboBox();
         readonly FlowLayoutPanel news = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Theme.Panel, Padding = new Padding(10, 8, 6, 6) };
-        readonly FlowLayoutPanel checks = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Panel, Padding = new Padding(10, 8, 6, 6) };
+        readonly FlowLayoutPanel checks = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, BackColor = Theme.Panel, Padding = new Padding(10, 8, 6, 6) };
         // first start (defaults to no-code guest connect; optional toggle for Discord invite codes)
         bool useInviteCode;
         readonly Label welcomePrompt = new Label { AutoSize = true, ForeColor = Theme.Text };
@@ -62,9 +62,9 @@ namespace DuskLauncher
         {
             opt = o; pkg = new Pkg(o.Folder);
             Text = "Duskbloods launcher " + Program.Version; BackColor = Theme.Bg; ForeColor = Theme.Text; Font = Theme.Body;
-            // designed at 96 DPI as 900x600; Dpi.Fit below scales it to the display, makes it resizable and fits it on screen
+            // designed at 96 DPI as 900x680; Dpi.Fit below scales it to the display, makes it resizable and fits it on screen
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(900, 600); FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = true; StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(900, 680); FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = true; StartPosition = FormStartPosition.CenterScreen;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             BuildFooter(); BuildMain(); BuildWelcome();
             Controls.Add(main); Controls.Add(welcome); Controls.Add(detailsPanel); Controls.Add(footer); Controls.Add(banner);
@@ -149,7 +149,7 @@ namespace DuskLauncher
             var l3 = Theme.Section("News"); l3.Location = new Point(560, 18);
             news.SetBounds(560, 44, 312, 170);
             var l4 = Theme.Section("Ready to play"); l4.Location = new Point(560, 228);
-            checks.SetBounds(560, 254, 312, 140);
+            checks.SetBounds(560, 254, 312, 212);
             main.Controls.AddRange(new Control[] { l0, version, vhint, l1, voiceSummary, voiceSupport, voiceBtn, diagUploadOptIn, previewLogsLink, lobbyNote, l3, news, l4, checks });
         }
 
@@ -268,7 +268,7 @@ namespace DuskLauncher
             {
                 Text = "Your personal pass is saved in this folder (user\\beta\\pass.txt) and only your Windows account can read it. Keep it to yourself.\r\n" +
                        "You need your OWN copy of the game and your OWN prod.keys / title.keys; nothing of that is downloaded.",
-                AutoSize = false, Size = new Size(540, 60), ForeColor = Theme.Muted, Font = Theme.Small, Location = new Point(190, y + 300)
+                AutoSize = false, Size = new Size(540, 84), ForeColor = Theme.Muted, Font = Theme.Small, Location = new Point(190, y + 300)
             };
             welcome.Controls.AddRange(new Control[] { h, welcomePrompt, code, unameLbl, uname, welcomeErr, redeem, modeToggle, fine });
         }
@@ -315,17 +315,43 @@ namespace DuskLauncher
             });
         }
 
+        // Everything the start does, once more: connection, check-in, downloads. For the Retry buttons.
+        void Retry()
+        {
+            if (busy || gameRunning) return;
+            busy = true; checksSig = null; play.Enabled = false;
+            foreach (Control c in checks.Controls) c.Enabled = false;
+            status.Text = "Trying again...";
+            Task.Run(() => Startup());
+        }
+
+        // The files are in order only when they are all there AND the last download finished for the release in use.
+        Check FilesCheck()
+        {
+            var c = launch.Package();
+            var why = updater != null ? updater.LastError : null;
+            bool old = last != null && last.Ok && !string.IsNullOrEmpty(last.UpdateRequired);
+            if (c.Ok && !old && launch.OnlinePlugin().Ok) return c;
+            if (why != null) return new Check { Problem = "The download did not finish.", Fix = why };
+            if (old) return new Check { Problem = "An update is needed.", Fix = "The update to release " + last.UpdateRequired + " did not finish." };
+            return c;
+        }
+        // the connection row: shown only when there is a problem to fix
+        string signinError;
+
+        Control pickAt;
         string checksSig;
         void SetChecks()
         {
             var rows = new List<Tuple<string, Check, Action, string>>
             {
-                Tuple.Create("Game files", launch.Package(), (Action)null, (string)null),
+                Tuple.Create("Game files", FilesCheck(), (Action)Retry, "Retry"),
                 Tuple.Create("Online plugin", launch.OnlinePlugin(), (Action)null, (string)null),
                 Tuple.Create("Your game", launch.Game(), (Action)PickGame, "Choose..."),
                 Tuple.Create("Your keys", launch.Keys(), (Action)(() => OpenFolder(pkg.P("user", "keys"))), "Open folder"),
                 Tuple.Create("Folder path", launch.PathLength(), (Action)null, (string)null),
             };
+            if (signinError != null) rows.Insert(0, Tuple.Create("Connection", new Check { Problem = "Not connected.", Fix = signinError }, (Action)Retry, "Retry"));
             var sig = string.Join("|", rows.Select(r => r.Item2.Ok ? "1" : r.Item2.Fix));
             Ui(() =>
             {
@@ -335,12 +361,15 @@ namespace DuskLauncher
                 checks.Controls.Clear();
                 foreach (var r in rows)
                 {
-                    var p = new Panel { Width = Dpi.I(292), Height = Dpi.I(r.Item2.Ok ? 24 : 58), BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 2) };
+                    // a row is as tall as its text: a reason from the server or Windows can be long
+                    int textW = Dpi.I(r.Item3 != null ? 172 : 262);
+                    int textH = r.Item2.Ok ? 0 : Math.Max(Dpi.I(r.Item3 != null ? 30 : 16), TextRenderer.MeasureText(r.Item2.Fix, Theme.Small, new Size(textW, 4000), TextFormatFlags.WordBreak).Height + Dpi.I(2));
+                    var p = new Panel { Width = Dpi.I(282), Height = r.Item2.Ok ? Dpi.I(24) : Dpi.I(26) + textH, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 2) };
                     p.Controls.Add(new Label { Text = (r.Item2.Ok ? "\u2714  " : "\u2716  ") + r.Item1, ForeColor = r.Item2.Ok ? Theme.Good : Theme.Bad, Font = Theme.BodyBold, AutoSize = true, Location = new Point(0, Dpi.I(2)) });
                     if (!r.Item2.Ok)
                     {
-                        p.Controls.Add(new Label { Text = r.Item2.Fix, ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = false, Size = Dpi.Sz(r.Item3 != null ? 190 : 290, 32), Location = Dpi.R(18, 24, 0, 0).Location });
-                        if (r.Item3 != null) { var b = Theme.SmallButton(r.Item4); b.Size = Dpi.Sz(88, 26); b.Location = Dpi.R(204, 26, 0, 0).Location; var a = r.Item3; b.Click += (s, e) => a(); p.Controls.Add(b); }
+                        p.Controls.Add(new Label { Text = r.Item2.Fix, ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = false, Size = new Size(textW, textH), Location = Dpi.R(18, 24, 0, 0).Location });
+                        if (r.Item3 != null) { var b = Theme.SmallButton(r.Item4); b.Size = Dpi.Sz(88, 26); b.Location = Dpi.R(192, 26, 0, 0).Location; var a = r.Item3; b.Click += (s, e) => { pickAt = b; a(); }; p.Controls.Add(b); }
                     }
                     checks.Controls.Add(p);
                 }
@@ -376,7 +405,7 @@ namespace DuskLauncher
 
         public void Startup()
         {
-            busy = true;
+            busy = true; signinError = null;
             Ui(() => play.Enabled = false);
             try
             {
@@ -394,13 +423,13 @@ namespace DuskLauncher
                 updater = new Updater(pkg, api); launch = new Launch(pkg);
                 updater.Progress += (what, f) => Ui(() => { progress.Value = f; status.Text = what; });
                 Log.Info("Connecting to the beta server...");
-                if (!signin.SelectFrontDoor()) return;
+                if (!signin.SelectFrontDoor()) { signinError = "The file beta\\relays.txt is missing or empty. Extract the whole zip again."; return; }
                 updater.UpdateStarter();
-                if (signin.Pass == null) { busy = false; ShowWelcome(true); Ui(() => { status.Text = "First start: type your invite code."; code.Focus(); }); return; }
+                if (signin.Pass == null) { busy = false; ShowWelcome(true); Ui(() => { status.Text = "Pick a player name, or leave it blank, then press CONNECT."; uname.Focus(); }); return; }
                 ShowWelcome(false);
                 SignedIn();
             }
-            catch (Exception ex) { Log.Info("Start-up failed: " + ex.Message); }
+            catch (Exception ex) { signinError = ex.Message; Log.Info("Start-up failed: " + ex.Message); }
             finally { busy = false; Ui(() => progress.Value = -1); if (launch != null) { SetChecks(); FillVersions(); } }
         }
 
@@ -416,7 +445,8 @@ namespace DuskLauncher
             {
                 Log.Info(last.Error);
                 SetNews(new[] { Tuple.Create(last.Error, Theme.Bad) });
-                if (signin.Pass == null) { ShowWelcome(true); }
+                if (signin.Pass == null) { ShowWelcome(true); var why = last.Error; Ui(() => { ToggleWelcomeMode(false); welcomeErr.Text = why; }); }
+                else signinError = last.Error;
                 return;
             }
             banner.Right1 = last.Name; banner.Right2 = "Release " + pkg.Release; Ui(() => banner.Invalidate());
@@ -428,7 +458,7 @@ namespace DuskLauncher
             {
                 var again = signin.Checkin(startLobby);
                 if (again.Ok && again.UpdateRequired == null) { last = again; Log.Info("Updated to release " + pkg.Release + "."); }
-                else Log.Info("The update to release " + last.UpdateRequired + " did not finish. Close the launcher and start it again (it retries).");
+                else Log.Info("The update to release " + last.UpdateRequired + " did not finish. Press Retry on the right.");
             }
             if (SelfUpdate.Pending)
             {
@@ -437,8 +467,10 @@ namespace DuskLauncher
             }
             banner.Right2 = "Release " + pkg.Release; Ui(() => banner.Invalidate());
             ShowNews();
-            bool ready = launch.Package().Ok && launch.OnlinePlugin().Ok && launch.Game().Ok && launch.Keys().Ok;
-            Log.Info(ready ? "Ready. Press PLAY." : "Finish the setup checks on the right, then press PLAY.");
+            bool ready = launch.Package().Ok && launch.OnlinePlugin().Ok && launch.Game().Ok && launch.Keys().Ok && launch.PathLength().Ok;
+            if (!FilesCheck().Ok) Log.Info("The download did not finish. Press Retry on the right.");
+            else if (updater.LastError != null) Log.Info("Could not check for updates, using the files you have. " + updater.LastError);
+            else Log.Info(ready ? "Ready. Press PLAY." : "Finish the setup checks on the right, then press PLAY.");
         }
 
         void ShowNews()
@@ -482,7 +514,7 @@ namespace DuskLauncher
                     Log.Info("Welcome, " + r.Name + ".");
                     Thread.Sleep(opt.Mock ? 0 : 6000);   // the relay re-reads its pass list every 5 s (seen 2026-11-19)
                     ShowWelcome(false);
-                    busy = true; SignedIn();
+                    busy = true; signinError = null; SignedIn();
                 }
                 catch (Exception ex) { Ui(() => welcomeErr.Text = ex.Message); }
                 finally { busy = false; Ui(() => { redeem.Enabled = true; modeToggle.Enabled = true; }); if (signin.Pass != null) { SetChecks(); FillVersions(); } }
@@ -508,7 +540,7 @@ namespace DuskLauncher
         void PlayFlow(string client, string clientLabel)
         {
             if (last.UpdateRequired != null) { Log.Info("This package is not on the current release yet - start the launcher again to finish the update."); return; }
-            if (Launch.EmulatorRunning()) { Log.Info("A Duskbloods emulator is already running. Close it first."); return; }
+            if (Launch.EmulatorRunning(pkg.Folder)) { Log.Info("A Duskbloods emulator is already running. Close it first."); return; }
             var game = launch.GameFolder;
             var server = api.Door.Addr;
             var lan = opt.Mock ? "192.0.2.10" : Launch.LocalAddressTowards(server);
@@ -522,7 +554,7 @@ namespace DuskLauncher
             var pluginDll = (client != null ? Pkg.FindPluginDll(pkg.P(client)) : null) ?? Pkg.FindPluginDll(pkg.Folder);
             if (pluginDll == null)
             {
-                var errMsg = "Required online plugin (" + Pkg.PluginDll + ") is missing. Place " + Pkg.PluginDll + " next to " + Path.GetFileName(clientExe) + " in your beta folder and try again.";
+                var errMsg = "Required online plugin (" + Pkg.PluginDll + ") is missing. Close the launcher and open it again to download it.";
                 Log.Info("Not started: " + errMsg);
                 if (!opt.DryRun && opt.ShotsDir == null)
                     Ui(() => MessageBox.Show(this, errMsg, "Duskbloods", MessageBoxButtons.OK, MessageBoxIcon.Error));
@@ -532,7 +564,7 @@ namespace DuskLauncher
             string share; env.TryGetValue("EDEN_NX2_DUSK_SHARE", out share);
             var badShare = string.IsNullOrEmpty(share) || System.Text.RegularExpressions.Regex.IsMatch(share, "^net://:|^net://$|^net:///");
             Log.Info("Version: " + clientLabel + (client == null ? "" : " (" + client + ")") + ". Settings from the " + envSource + ".");
-            if (badShare) { Log.Info("Not started: the server link setting is empty (EDEN_NX2_DUSK_SHARE) - check user\\beta\\local.cmd, or use PLAY-BETA.cmd."); return; }
+            if (badShare) { Log.Info("Not started: the server link setting is empty (EDEN_NX2_DUSK_SHARE) - check user\\beta\\local.cmd."); return; }
             if (opt.DryRun)
             {
                 // the PROTOTYPE: show what would start; nothing is changed, nothing is started
@@ -581,7 +613,9 @@ namespace DuskLauncher
             var m = new ContextMenuStrip();
             m.Items.Add("The game folder (THE DUSKBLOODS NETWORK TEST VER)...", null, (s, e) => PickGameFolder());
             m.Items.Add("A game file (.nup / .nsp / .xci)...", null, (s, e) => PickGameFile());
-            m.Show(Cursor.Position);
+            // under the button that was pressed (the pointer may be elsewhere: keyboard, touch)
+            var at = pickAt != null && !pickAt.IsDisposed ? pickAt.PointToScreen(new Point(0, pickAt.Height)) : Cursor.Position;
+            m.Show(at);
         }
 
         void PickGameFile()
@@ -625,6 +659,33 @@ namespace DuskLauncher
                 if (!ok) DrawToBitmap(b, new Rectangle(0, 0, Width, Height));
                 b.Save(file, System.Drawing.Imaging.ImageFormat.Png);
             }
+        }
+        // the failure screens (mock server that refuses): what a player sees when sign-in or the download fails
+        public void ShotFailures(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            Startup(); Application.DoEvents();
+            var mock = (MockApi)api;
+            var emu = pkg.P(Pkg.EmulatorExe); var plug = pkg.P(Pkg.PluginDll);
+            Action again = () => { busy = true; checksSig = null; mock = null; Startup(); Application.DoEvents(); };
+            File.Delete(emu); File.Delete(plug);
+            MockApi.FailManifest = new ApiReply { Status = 409, Json = new Dictionary<string, object> { { "ok", false }, { "error", "version-exempt testing IP: keeping local files" } } };
+            again(); Shot(Path.Combine(dir, "f1_download_refused.png"));
+            MockApi.FailManifest = new ApiReply { Status = 0 };
+            again(); Shot(Path.Combine(dir, "f2_no_answer.png"));
+            MockApi.FailManifest = null; MockApi.FailCheckin = new ApiReply { Status = 0 };
+            again(); Shot(Path.Combine(dir, "f3_not_connected.png"));
+            MockApi.FailCheckin = null; File.WriteAllText(emu, "dummy"); File.WriteAllText(plug, "dummy");
+            // the real Retry button, pressed
+            var btn = checks.Controls.Cast<Control>().SelectMany(p => p.Controls.Cast<Control>()).First(c => c.Text == "Retry");
+            InvokeOnClick(btn, EventArgs.Empty);
+            bool started = busy;
+            for (int i = 0; i < 100 && (busy || i < 5); i++) { System.Threading.Thread.Sleep(100); Application.DoEvents(); }
+            File.WriteAllText(Path.Combine(dir, "retry.txt"), "started=" + started + " play=" + play.Enabled + " error=" + (signinError ?? "none"));
+            Shot(Path.Combine(dir, "f4_after_retry.png"));
+            MockApi.FailCheckin = new ApiReply { Status = 403, Json = new Dictionary<string, object> { { "ok", false } } };
+            again(); Shot(Path.Combine(dir, "f5_signin_refused.png"));
+            MockApi.FailCheckin = null;
         }
         public void ShotScenes(string dir)
         {

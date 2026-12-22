@@ -16,13 +16,15 @@ namespace DuskLauncher
         public Dictionary<string, byte[]> ChannelFiles = new Dictionary<string, byte[]>();   // what /update/manifest lists
         public List<string> Removed = new List<string>();
         public List<string> Calls = new List<string>();
-        public string Lobby;
+        public string Lobby, LastLauncher;
         public bool LobbyEndpoint = true;   // false = a server without the proposed POST /lobby
         public bool Parties = true;         // the party session's "party" reply block (DUSK_PARTIES=1 on the server)
         public string PartyMode, PartyFill = "closed";
         public Dictionary<string, object> LastPartyChoice;
         public List<string> Uploads = new List<string>();
         public bool SignManifests = true;
+        public static ApiReply FailManifest, FailCheckin;   // when set: the answer given instead
+        public int FailDownload;                            // when set: every download answers this
         static readonly RSACryptoServiceProvider TestSigner;
 
         static MockApi()
@@ -71,7 +73,8 @@ namespace DuskLauncher
                     if (gu == "taken") return R(409, new Dictionary<string, object> { { "ok", false }, { "need", "username" }, { "error", "name taken, pick another" } });
                     return R(200, new Dictionary<string, object> { { "ok", true }, { "pass", "mock-guest-0000" }, { "name", string.IsNullOrEmpty(gu) ? "guest-mock01" : gu }, { "guest", true } });
                 case "/checkin":
-                    Lobby = Convert.ToString(body["lobby"]);
+                    if (FailCheckin != null) return FailCheckin;
+                    Lobby = Convert.ToString(body["lobby"]); LastLauncher = J.Str(body, "launcher");
                     var rep = new Dictionary<string, object> { { "ok", true }, { "name", "nightwalker" }, { "hours", 12 }, { "channels", new object[] { "testers", "v42" } },
                         { "console", "0123456789abcdef0123456789abcdef" },
                         { "relays", new object[] {
@@ -88,6 +91,7 @@ namespace DuskLauncher
                     AddParty(lr, body);
                     return R(200, lr);
                 case "/update/manifest":
+                    if (FailManifest != null) return FailManifest;
                     var files = new Dictionary<string, object>();
                     foreach (var kv in ChannelFiles) files[kv.Key] = new Dictionary<string, object> { { "sha256", Sha(kv.Value) }, { "size", kv.Value.Length } };
                     var um = new Dictionary<string, object> { { "ok", true }, { "files", files }, { "removed", Removed.ToArray() } };
@@ -100,6 +104,7 @@ namespace DuskLauncher
         public int Download(string path, Dictionary<string, object> body, string outFile, int maxSeconds, Action<long> progress = null)
         {
             Calls.Add("DL " + body["path"]);
+            if (FailDownload != 0) return FailDownload;
             byte[] b;
             if (!ChannelFiles.TryGetValue(Convert.ToString(body["path"]), out b)) return 404;
             File.WriteAllBytes(outFile, b);

@@ -133,7 +133,7 @@ namespace DuskLauncher
             var res = new CheckinResult();
             var pass = Pass;
             if (string.IsNullOrEmpty(pass)) { res.Error = "no pass"; return res; }
-            var body = new Dictionary<string, object> { { "pass", pass }, { "release", pkg.Release }, { "lobby", lobby ?? "" } };
+            var body = new Dictionary<string, object> { { "pass", pass }, { "release", pkg.Release }, { "launcher", Program.Version }, { "lobby", lobby ?? "" } };
             var r = api.Post("/checkin", body);
             res.Status = r.Status; res.Raw = r.Json;
             if (!r.Ok)
@@ -141,7 +141,7 @@ namespace DuskLauncher
                 if (r.Status == 403)
                 {
                     try { File.Delete(pkg.PassFile); } catch { }
-                    res.Error = "Your pass is no longer accepted (switched off by the organiser). Ask them for a new invite code.";
+                    res.Error = "Your saved sign-in is no longer accepted. Pick a name and press CONNECT to sign in again. If that fails, ask for help on the Discord.";
                 }
                 else res.Error = r.Status == 0 ? "The beta server did not answer. Check your internet connection and try again."
                                                : "Sign-in failed: " + (J.Str(r.Json, "error") ?? ("answer " + r.Status));
